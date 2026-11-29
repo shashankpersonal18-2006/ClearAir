@@ -246,7 +246,7 @@ export function DataMethodView({ assumptions, onChangeAssumptions }: DataMethodV
           </h2>
         </div>
         <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-          Clear Air Coach uses server-side Google Gemini API endpoints (<code className="font-mono text-xs">/api/assistant/*</code>) to generate multilingual personalized briefs, inspect optional Smog Lens photos, draft civic letters, and answer follow-up questions. Checklist items, readiness kits, notification thresholds, model assumptions, and progress streaks are stored exclusively in your browser&apos;s <code className="font-mono text-xs">localStorage</code>—no user account or server database is required.
+          ClearAir runs AI guidance server-side via Google Gemini API endpoints (<code className="font-mono text-xs">/api/assistant/*</code>) and seamlessly supports Cloudflare Workers AI (<code className="font-mono text-xs">env.AI</code>) when deployed on Cloudflare without a separate key. Checklist items, readiness kits, notification thresholds, model assumptions, and progress streaks are stored exclusively in your browser&apos;s <code className="font-mono text-xs">localStorage</code>—no user account or server database is required.
         </p>
       </div>
     </div>

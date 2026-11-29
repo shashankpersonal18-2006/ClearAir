@@ -1,4 +1,4 @@
-import { GoogleGenAI, Type, ThinkingLevel } from "@google/genai";
+import { GoogleGenAI, Type, ThinkingLevel } from "@google/genai/web";
 import type {
   AirQualityAlert,
   AirQualityReport,
@@ -10,8 +10,15 @@ import type {
   MedicalFacility,
 } from "../src/types/air.ts";
 
+export interface CloudflareAiBinding {
+  run(model: string, inputs: Record<string, unknown>): Promise<unknown>;
+}
+
 export interface WorkerEnv {
   GEMINI_API_KEY?: string;
+  GOOGLE_GEMINI_API_KEY?: string;
+  GOOGLE_API_KEY?: string;
+  AI?: CloudflareAiBinding;
 }
 
 function jsonResponse(data: unknown, status = 200): Response {
@@ -25,21 +32,30 @@ function jsonResponse(data: unknown, status = 200): Response {
 }
 
 function resolveGeminiApiKey(env: WorkerEnv): string {
-  const fromEnv = typeof env.GEMINI_API_KEY === "string" ? env.GEMINI_API_KEY.trim() : "";
-  const fromProcess =
-    typeof process !== "undefined" && typeof process.env?.GEMINI_API_KEY === "string"
-      ? process.env.GEMINI_API_KEY.trim()
-      : "";
-  const key = fromEnv || fromProcess;
-  if (!key || key === "MY_GEMINI_API_KEY") return "";
-  return key;
+  const candidates = [
+    env.GEMINI_API_KEY,
+    env.GOOGLE_GEMINI_API_KEY,
+    env.GOOGLE_API_KEY,
+    typeof process !== "undefined" ? process.env?.GEMINI_API_KEY : undefined,
+    typeof process !== "undefined" ? process.env?.GOOGLE_GEMINI_API_KEY : undefined,
+    typeof process !== "undefined" ? process.env?.GOOGLE_API_KEY : undefined,
+  ];
+  for (const raw of candidates) {
+    if (typeof raw === "string") {
+      const trimmed = raw.trim();
+      if (trimmed && trimmed !== "MY_GEMINI_API_KEY") {
+        return trimmed;
+      }
+    }
+  }
+  return "";
 }
 
 function getGeminiClient(env: WorkerEnv): GoogleGenAI {
   const apiKey = resolveGeminiApiKey(env);
   if (!apiKey) {
     throw new Error(
-      "GEMINI_API_KEY is not configured. Add it as a Cloudflare secret (Workers & Pages -> Settings -> Variables and Secrets -> GEMINI_API_KEY) and redeploy."
+      "No AI provider configured: bind Cloudflare Workers AI (variable name AI) or add GEMINI_API_KEY as a Cloudflare secret."
     );
   }
   return new GoogleGenAI({
@@ -50,6 +66,102 @@ function getGeminiClient(env: WorkerEnv): GoogleGenAI {
       },
     },
   });
+}
+
+function extractWorkersAiText(result: unknown): string {
+  if (typeof result === "string") return result;
+  if (!result || typeof result !== "object") return "";
+  const rec = result as Record<string, unknown>;
+  if (typeof rec.response === "string") return rec.response;
+  if (Array.isArray(rec.choices)) {
+    const first = rec.choices[0] as { message?: { content?: unknown }; text?: unknown } | undefined;
+    if (typeof first?.message?.content === "string") return first.message.content;
+    if (typeof first?.text === "string") return first.text;
+  }
+  return "";
+}
+
+function extractJsonObject(raw: string): Record<string, unknown> {
+  const trimmed = raw.trim();
+  const unfenced = trimmed
+    .replace(/^```json\s*/i, "")
+    .replace(/^```\s*/i, "")
+    .replace(/\s*```$/i, "")
+    .trim();
+  try {
+    return JSON.parse(unfenced) as Record<string, unknown>;
+  } catch {
+    const firstBrace = unfenced.indexOf("{");
+    const lastBrace = unfenced.lastIndexOf("}");
+    if (firstBrace !== -1 && lastBrace > firstBrace) {
+      return JSON.parse(unfenced.slice(firstBrace, lastBrace + 1)) as Record<string, unknown>;
+    }
+    throw new Error("Model did not return valid JSON.");
+  }
+}
+
+async function runWorkersAiText(
+  aiBinding: CloudflareAiBinding,
+  systemInstruction: string,
+  prompt: string,
+  jsonMode = false
+): Promise<string> {
+  const models = ["@cf/meta/llama-3.1-8b-instruct-fast", "@cf/meta/llama-3.1-8b-instruct"];
+  let lastErr: unknown;
+  for (const model of models) {
+    try {
+      const inputs: Record<string, unknown> = {
+        messages: [
+          {
+            role: "system",
+            content: jsonMode
+              ? `${systemInstruction}\nReturn ONLY raw valid JSON with no markdown code fences or extra commentary.`
+              : systemInstruction,
+          },
+          { role: "user", content: prompt },
+        ],
+        max_tokens: 1400,
+      };
+      if (jsonMode) {
+        inputs.response_format = { type: "json_object" };
+      }
+      const res = await aiBinding.run(model, inputs);
+      const text = extractWorkersAiText(res).trim();
+      if (text) return text;
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr ?? new Error("Cloudflare Workers AI returned an empty response.");
+}
+
+async function runWorkersAiVision(
+  aiBinding: CloudflareAiBinding,
+  systemInstruction: string,
+  prompt: string,
+  imageBase64: string,
+  mimeType: string
+): Promise<string> {
+  const dataUri = `data:${mimeType};base64,${imageBase64}`;
+  const res = await aiBinding.run("@cf/meta/llama-3.2-11b-vision-instruct", {
+    messages: [
+      {
+        role: "system",
+        content: `${systemInstruction}\nReturn ONLY raw valid JSON matching the requested schema.`,
+      },
+      {
+        role: "user",
+        content: [
+          { type: "text", text: prompt },
+          { type: "image_url", image_url: { url: dataUri } },
+        ],
+      },
+    ],
+    max_tokens: 900,
+  });
+  const text = extractWorkersAiText(res).trim();
+  if (!text) throw new Error("Cloudflare Workers AI vision model returned an empty response.");
+  return text;
 }
 
 function parseCoordinates(latRaw: unknown, lonRaw: unknown): { lat: number; lon: number } | null {
@@ -510,7 +622,9 @@ function formatOverpassCategory(tags: Record<string, string | undefined>): Medic
 function formatGeminiError(err: unknown): { status: number; message: string } {
   const raw = err instanceof Error ? err.message : String(err);
   const readable = extractReadableErrorMessage(raw);
-  if (raw.includes("GEMINI_API_KEY is not configured")) return { status: 500, message: raw };
+  if (raw.includes("GEMINI_API_KEY is not configured") || raw.includes("No AI provider configured")) {
+    return { status: 500, message: raw };
+  }
   if (raw.includes("403") || raw.includes("PERMISSION_DENIED") || raw.includes("API_KEY_INVALID")) {
     return {
       status: 403,
@@ -551,10 +665,14 @@ export async function handleApiRequest(request: Request, env: WorkerEnv): Promis
   }
 
   if (path === "/api/health" && method === "GET") {
+    const geminiConfigured = Boolean(resolveGeminiApiKey(env));
+    const workersAiBound = Boolean(env.AI);
     return jsonResponse({
       ok: true,
       runtime: "cloudflare",
-      aiConfigured: Boolean(resolveGeminiApiKey(env)),
+      aiConfigured: geminiConfigured || workersAiBound,
+      geminiConfigured,
+      workersAiBound,
       timestamp: new Date().toISOString(),
     });
   }
@@ -960,7 +1078,7 @@ export async function handleApiRequest(request: Request, env: WorkerEnv): Promis
     }
 
     try {
-      const ai = getGeminiClient(env);
+      const hasGemini = Boolean(resolveGeminiApiKey(env));
       const locationLabel = country ? `${cityName}, ${country}` : cityName;
       const basePrompt = `Find current, practical medical and community clean-air resources in ${locationLabel} focusing on: ${focus}. Include:
 1. Key emergency respiratory / pulmonology hospitals or urgent care options.
@@ -973,8 +1091,9 @@ Keep it concise, structured with clear bullet headings, and factual without inve
       const seenUris = new Set<string>();
 
       let usedSearchGrounding = false;
-      if (Date.now() >= searchGroundingCooldownUntil) {
+      if (hasGemini && Date.now() >= searchGroundingCooldownUntil) {
         try {
+          const ai = getGeminiClient(env);
           const response = await generateWithResilience(ai, {
             contents: basePrompt,
             useSearchGrounding: true,
@@ -1040,17 +1159,36 @@ Keep it concise, structured with clear bullet headings, and factual without inve
           .filter(Boolean)
           .join("\n\n");
 
-        const fallbackResponse = await generateWithResilience(ai, {
-          contents: `${basePrompt}
+        const sysPrompt =
+          "Synthesize the provided live OpenStreetMap facility records and known civic emergency respiratory infrastructure for the requested city. Be concise, accurate, and clearly note what families should request (e.g., spacer/nebulizer refills, N95/FFP2 masks, filtered indoor public libraries).";
+        const fullPrompt = `${basePrompt}\n\nLIVE OPENSTREETMAP LOCAL DIRECTORY DATA FOR ${locationLabel}:\n${
+          osmContext ||
+          "No Overpass records returned; provide well-known major public hospitals, emergency respiratory numbers, and guidance for finding 24-hour pharmacies and municipal libraries/shelters in this city without inventing fake street addresses or phone numbers."
+        }`;
 
-LIVE OPENSTREETMAP LOCAL DIRECTORY DATA FOR ${locationLabel}:
-${osmContext || "No Overpass records returned; provide well-known major public hospitals, emergency respiratory numbers, and guidance for finding 24-hour pharmacies and municipal libraries/shelters in this city without inventing fake street addresses or phone numbers."}`,
-          systemInstruction:
-            "Synthesize the provided live OpenStreetMap facility records and known civic emergency respiratory infrastructure for the requested city. Be concise, accurate, and clearly note what families should request (e.g., spacer/nebulizer refills, N95/FFP2 masks, filtered indoor public libraries).",
-          useSearchGrounding: false,
-        });
-
-        summaryText = fallbackResponse.text ?? "No results returned.";
+        if (hasGemini) {
+          try {
+            const ai = getGeminiClient(env);
+            const fallbackResponse = await generateWithResilience(ai, {
+              contents: fullPrompt,
+              systemInstruction: sysPrompt,
+              useSearchGrounding: false,
+            });
+            summaryText = fallbackResponse.text ?? "";
+          } catch (err) {
+            if (env.AI && isTransientCapacityError(err)) {
+              summaryText = await runWorkersAiText(env.AI, sysPrompt, fullPrompt, false);
+            } else {
+              throw err;
+            }
+          }
+        } else if (env.AI) {
+          summaryText = await runWorkersAiText(env.AI, sysPrompt, fullPrompt, false);
+        } else {
+          summaryText = osmContext
+            ? `Live OpenStreetMap Directory for ${locationLabel}:\n\n${osmContext}`
+            : "No AI binding or GEMINI_API_KEY configured for web summary.";
+        }
       }
 
       const payload = {
@@ -1106,8 +1244,7 @@ ${osmContext || "No Overpass records returned; provide well-known major public h
       let pending = routineInFlight.get(cacheKey);
       if (!pending) {
         pending = (async () => {
-          const ai = getGeminiClient(env);
-
+          const hasGemini = Boolean(resolveGeminiApiKey(env));
           const prompt = `You are ClearAir, an environmental health and urban air quality specialist helping families and communities navigate severe winter smog.
 
 LIVE LOCATION & TELEMETRY:
@@ -1132,101 +1269,134 @@ HOUSEHOLD & LIFESTYLE PROFILE:
 
 Generate a realistic, scientifically accurate, location-aware daily plan. Clearly explain the direct health and emission impact of each choice in plain, empowering language. Write all descriptive text fields in ${language}.`;
 
-          const response = await generateWithResilience(ai, {
-            contents: prompt,
-            systemInstruction:
-              `Provide practical, evidence-based winter smog mitigation guidance tailored to the user's exact air telemetry and home/commute setup. Respond in ${language} for all narrative strings. Avoid generic clichés; quantify personal exposure and neighborhood emission impacts conservatively and transparently.`,
-            responseMimeType: "application/json",
-            responseSchema: {
-              type: Type.OBJECT,
-              properties: {
-                summary: { type: Type.STRING },
-                dailyRoutine: {
-                  type: Type.ARRAY,
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      timeWindow: { type: Type.STRING },
-                      title: { type: Type.STRING },
-                      action: { type: Type.STRING },
-                      emissionChoice: { type: Type.STRING },
-                      exposureReduction: { type: Type.STRING },
-                      priority: { type: Type.STRING },
-                    },
-                    required: [
-                      "timeWindow",
-                      "title",
-                      "action",
-                      "emissionChoice",
-                      "exposureReduction",
-                      "priority",
-                    ],
-                  },
-                },
-                indoorHacks: {
-                  type: Type.ARRAY,
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      title: { type: Type.STRING },
-                      costTier: { type: Type.STRING },
-                      steps: { type: Type.STRING },
-                      impactExplanation: { type: Type.STRING },
-                      cadence: { type: Type.STRING },
-                    },
-                    required: ["title", "costTier", "steps", "impactExplanation", "cadence"],
-                  },
-                },
-                sustainableAlternatives: {
-                  type: Type.ARRAY,
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      currentHabit: { type: Type.STRING },
-                      alternative: { type: Type.STRING },
-                      personalBenefit: { type: Type.STRING },
-                      communityImpact: { type: Type.STRING },
-                      quantifiedMetric: { type: Type.STRING },
-                    },
-                    required: [
-                      "currentHabit",
-                      "alternative",
-                      "personalBenefit",
-                      "communityImpact",
-                      "quantifiedMetric",
-                    ],
-                  },
-                },
-                impactExplainer: {
+          const sysInstruction = `Provide practical, evidence-based winter smog mitigation guidance tailored to the user's exact air telemetry and home/commute setup. Respond in ${language} for all narrative strings. Avoid generic clichés; quantify personal exposure and neighborhood emission impacts conservatively and transparently.`;
+
+          const workersAiJsonPrompt = `${prompt}
+
+Return a valid JSON object with exact keys:
+{
+  "summary": "2-3 sentence summary",
+  "dailyRoutine": [{"timeWindow":"07:00 - 09:00","title":"...","action":"...","emissionChoice":"...","exposureReduction":"...","priority":"Essential|Recommended|Optional"}],
+  "indoorHacks": [{"title":"...","costTier":"Zero Cost|Low Cost ($15–$40)|Equipment Upgrade","steps":"...","impactExplanation":"...","cadence":"..."}],
+  "sustainableAlternatives": [{"currentHabit":"...","alternative":"...","personalBenefit":"...","communityImpact":"...","quantifiedMetric":"..."}],
+  "impactExplainer": {"personalExposureDropPercent":45,"avoidedPm25GramsPerWeek":8,"avoidedCo2KgPerWeek":12,"atmosphericMechanism":"...","communityScaleNote":"..."}
+}`;
+
+          let parsed: Record<string, unknown>;
+          const runViaWorkersAi = async () => {
+            if (!env.AI) throw new Error("Workers AI binding unavailable.");
+            const raw = await runWorkersAiText(env.AI, sysInstruction, workersAiJsonPrompt, true);
+            return extractJsonObject(raw);
+          };
+
+          if (hasGemini) {
+            try {
+              const ai = getGeminiClient(env);
+              const response = await generateWithResilience(ai, {
+                contents: prompt,
+                systemInstruction: sysInstruction,
+                responseMimeType: "application/json",
+                responseSchema: {
                   type: Type.OBJECT,
                   properties: {
-                    personalExposureDropPercent: { type: Type.NUMBER },
-                    avoidedPm25GramsPerWeek: { type: Type.NUMBER },
-                    avoidedCo2KgPerWeek: { type: Type.NUMBER },
-                    atmosphericMechanism: { type: Type.STRING },
-                    communityScaleNote: { type: Type.STRING },
+                    summary: { type: Type.STRING },
+                    dailyRoutine: {
+                      type: Type.ARRAY,
+                      items: {
+                        type: Type.OBJECT,
+                        properties: {
+                          timeWindow: { type: Type.STRING },
+                          title: { type: Type.STRING },
+                          action: { type: Type.STRING },
+                          emissionChoice: { type: Type.STRING },
+                          exposureReduction: { type: Type.STRING },
+                          priority: { type: Type.STRING },
+                        },
+                        required: [
+                          "timeWindow",
+                          "title",
+                          "action",
+                          "emissionChoice",
+                          "exposureReduction",
+                          "priority",
+                        ],
+                      },
+                    },
+                    indoorHacks: {
+                      type: Type.ARRAY,
+                      items: {
+                        type: Type.OBJECT,
+                        properties: {
+                          title: { type: Type.STRING },
+                          costTier: { type: Type.STRING },
+                          steps: { type: Type.STRING },
+                          impactExplanation: { type: Type.STRING },
+                          cadence: { type: Type.STRING },
+                        },
+                        required: ["title", "costTier", "steps", "impactExplanation", "cadence"],
+                      },
+                    },
+                    sustainableAlternatives: {
+                      type: Type.ARRAY,
+                      items: {
+                        type: Type.OBJECT,
+                        properties: {
+                          currentHabit: { type: Type.STRING },
+                          alternative: { type: Type.STRING },
+                          personalBenefit: { type: Type.STRING },
+                          communityImpact: { type: Type.STRING },
+                          quantifiedMetric: { type: Type.STRING },
+                        },
+                        required: [
+                          "currentHabit",
+                          "alternative",
+                          "personalBenefit",
+                          "communityImpact",
+                          "quantifiedMetric",
+                        ],
+                      },
+                    },
+                    impactExplainer: {
+                      type: Type.OBJECT,
+                      properties: {
+                        personalExposureDropPercent: { type: Type.NUMBER },
+                        avoidedPm25GramsPerWeek: { type: Type.NUMBER },
+                        avoidedCo2KgPerWeek: { type: Type.NUMBER },
+                        atmosphericMechanism: { type: Type.STRING },
+                        communityScaleNote: { type: Type.STRING },
+                      },
+                      required: [
+                        "personalExposureDropPercent",
+                        "avoidedPm25GramsPerWeek",
+                        "avoidedCo2KgPerWeek",
+                        "atmosphericMechanism",
+                        "communityScaleNote",
+                      ],
+                    },
                   },
                   required: [
-                    "personalExposureDropPercent",
-                    "avoidedPm25GramsPerWeek",
-                    "avoidedCo2KgPerWeek",
-                    "atmosphericMechanism",
-                    "communityScaleNote",
+                    "summary",
+                    "dailyRoutine",
+                    "indoorHacks",
+                    "sustainableAlternatives",
+                    "impactExplainer",
                   ],
                 },
-              },
-              required: [
-                "summary",
-                "dailyRoutine",
-                "indoorHacks",
-                "sustainableAlternatives",
-                "impactExplainer",
-              ],
-            },
-          });
+              });
+              parsed = JSON.parse((response.text ?? "{}").trim()) as Record<string, unknown>;
+            } catch (err) {
+              if (env.AI && isTransientCapacityError(err)) {
+                parsed = await runViaWorkersAi();
+              } else {
+                throw err;
+              }
+            }
+          } else if (env.AI) {
+            parsed = await runViaWorkersAi();
+          } else {
+            throw getGeminiClient(env);
+          }
 
-          const rawText = (response.text ?? "{}").trim();
-          const parsed = JSON.parse(rawText) as Record<string, unknown>;
           const payload = {
             generatedAt: new Date().toISOString(),
             ...parsed,
@@ -1271,7 +1441,7 @@ Generate a realistic, scientifically accurate, location-aware daily plan. Clearl
     }
 
     try {
-      const ai = getGeminiClient(env);
+      const hasGemini = Boolean(resolveGeminiApiKey(env));
       const contextBlock = airReport
         ? `Current Location: ${airReport.location.name}, ${airReport.location.country}
 Live Air Quality: US AQI ${Math.round(airReport.current.usAqi)} (${airReport.category.label}), PM2.5 ${airReport.current.pm25.toFixed(1)} µg/m³, PM10 ${airReport.current.pm10.toFixed(1)} µg/m³, NO2 ${airReport.current.no2.toFixed(1)} µg/m³, Temp ${airReport.current.temperatureC.toFixed(1)}°C, Wind ${airReport.current.windSpeedKmh.toFixed(1)} km/h, Inversion Risk ${airReport.inversion.riskLevel}.
@@ -1301,47 +1471,69 @@ ${recentHistory ? `Conversation History:\n${recentHistory}\n\n` : ""}User Questi
 
 Respond naturally in ${language}.`;
 
-      let response;
-      let searchFallbackUsed = false;
-      const sysInstruction = `You are Clear Air Coach, a practical, empathetic environmental health and community resilience specialist. Answer clearly in ${language} using the live local air quality readings and household setup. Explain the direct cause-and-effect impact of recommended actions. Include a brief medical disclaimer if symptoms like chest tightness, wheezing, or shortness of breath are mentioned.`;
-      try {
-        response = await generateWithResilience(ai, {
-          contents: prompt,
-          systemInstruction: sysInstruction,
-          useSearchGrounding,
-        });
-      } catch (err) {
-        if (useSearchGrounding && isTransientCapacityError(err)) {
-          searchFallbackUsed = true;
+      const sysInstruction = `You are ClearAir, a practical, empathetic environmental health and community resilience specialist. Answer clearly in ${language} using the live local air quality readings and household setup. Explain the direct cause-and-effect impact of recommended actions. Include a brief medical disclaimer if symptoms like chest tightness, wheezing, or shortness of breath are mentioned.`;
+
+      if (hasGemini) {
+        const ai = getGeminiClient(env);
+        let response;
+        let searchFallbackUsed = false;
+        try {
           response = await generateWithResilience(ai, {
             contents: prompt,
             systemInstruction: sysInstruction,
-            useSearchGrounding: false,
+            useSearchGrounding,
           });
-        } else {
-          throw err;
+        } catch (err) {
+          if (useSearchGrounding && isTransientCapacityError(err)) {
+            searchFallbackUsed = true;
+            try {
+              response = await generateWithResilience(ai, {
+                contents: prompt,
+                systemInstruction: sysInstruction,
+                useSearchGrounding: false,
+              });
+            } catch (innerErr) {
+              if (env.AI && isTransientCapacityError(innerErr)) {
+                const reply = await runWorkersAiText(env.AI, sysInstruction, prompt, false);
+                return jsonResponse({ reply, sources: [] });
+              }
+              throw innerErr;
+            }
+          } else if (env.AI && isTransientCapacityError(err)) {
+            const reply = await runWorkersAiText(env.AI, sysInstruction, prompt, false);
+            return jsonResponse({ reply, sources: [] });
+          } else {
+            throw err;
+          }
         }
+
+        const chunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
+        const sources: GroundingSource[] = [];
+        const seenUris = new Set<string>();
+        for (const chunk of chunks) {
+          const uri = chunk.web?.uri;
+          const title = chunk.web?.title;
+          if (uri && (uri.startsWith("https://") || uri.startsWith("http://")) && !seenUris.has(uri)) {
+            seenUris.add(uri);
+            sources.push({ title: title || uri, uri });
+          }
+        }
+
+        const replyText = response.text ?? "No response generated.";
+        return jsonResponse({
+          reply: searchFallbackUsed
+            ? `${replyText}\n\n(Answered using live Open-Meteo telemetry while web search quota resets.)`
+            : replyText,
+          sources: sources.slice(0, 6),
+        });
       }
 
-      const chunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
-      const sources: GroundingSource[] = [];
-      const seenUris = new Set<string>();
-      for (const chunk of chunks) {
-        const uri = chunk.web?.uri;
-        const title = chunk.web?.title;
-        if (uri && (uri.startsWith("https://") || uri.startsWith("http://")) && !seenUris.has(uri)) {
-          seenUris.add(uri);
-          sources.push({ title: title || uri, uri });
-        }
+      if (env.AI) {
+        const reply = await runWorkersAiText(env.AI, sysInstruction, prompt, false);
+        return jsonResponse({ reply, sources: [] });
       }
 
-      const replyText = response.text ?? "No response generated.";
-      return jsonResponse({
-        reply: searchFallbackUsed
-          ? `${replyText}\n\n(Answered using live Open-Meteo telemetry while web search quota resets.)`
-          : replyText,
-        sources: sources.slice(0, 6),
-      });
+      throw getGeminiClient(env);
     } catch (err) {
       const formatted = formatGeminiError(err);
       return jsonResponse({ error: formatted.message }, formatted.status);
@@ -1374,7 +1566,7 @@ Respond naturally in ${language}.`;
     }
 
     try {
-      const ai = getGeminiClient(env);
+      const hasGemini = Boolean(resolveGeminiApiKey(env));
       const contextLine = airReport
         ? `Current outdoor reading in ${airReport.location.name}: PM2.5 ${airReport.current.pm25.toFixed(1)} µg/m³, US AQI ${Math.round(airReport.current.usAqi)} (${airReport.category.label}).`
         : "";
@@ -1384,33 +1576,67 @@ ${contextLine}
 ${question ? `User question: ${question}` : "Identify air infiltration leaks, combustion smoke sources, filtration placement issues, or respirator fit gaps, and give practical low-cost fixes."}
 Write summary, findings, recommendedFixes, and estimatedImpact in ${language}.`;
 
-      const response = await generateWithResilience(ai, {
-        contents: [
-          {
-            role: "user",
-            parts: [
-              { inlineData: { data: imageBase64, mimeType } },
-              { text: prompt },
-            ],
-          },
-        ],
-        systemInstruction: `You are Smog Lens, an indoor air quality and respirator-fit inspector. Be honest about what is visible in the photo without inventing objects that are not shown. Keep fixes practical and respond in ${language}.`,
-        responseMimeType: "application/json",
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            riskLevel: { type: Type.STRING, description: "Must be one of: High, Moderate, Low" },
-            summary: { type: Type.STRING },
-            findings: { type: Type.ARRAY, items: { type: Type.STRING } },
-            recommendedFixes: { type: Type.ARRAY, items: { type: Type.STRING } },
-            estimatedImpact: { type: Type.STRING },
-          },
-          required: ["riskLevel", "summary", "findings", "recommendedFixes", "estimatedImpact"],
-        },
-      });
+      const sysInstruction = `You are Smog Lens, an indoor air quality and respirator-fit inspector. Be honest about what is visible in the photo without inventing objects that are not shown. Keep fixes practical and respond in ${language}.`;
+      const visionJsonPrompt = `${prompt}
 
-      const parsed = JSON.parse((response.text ?? "{}").trim()) as Record<string, unknown>;
-      return jsonResponse(parsed);
+Return ONLY valid JSON:
+{"riskLevel":"High|Moderate|Low","summary":"...","findings":["..."],"recommendedFixes":["..."],"estimatedImpact":"..."}`;
+
+      const runVisionViaWorkersAi = async () => {
+        if (!env.AI) throw new Error("Workers AI binding unavailable.");
+        const raw = await runWorkersAiVision(
+          env.AI,
+          sysInstruction,
+          visionJsonPrompt,
+          imageBase64,
+          mimeType
+        );
+        return extractJsonObject(raw);
+      };
+
+      if (hasGemini) {
+        try {
+          const ai = getGeminiClient(env);
+          const response = await generateWithResilience(ai, {
+            contents: [
+              {
+                role: "user",
+                parts: [
+                  { inlineData: { data: imageBase64, mimeType } },
+                  { text: prompt },
+                ],
+              },
+            ],
+            systemInstruction: sysInstruction,
+            responseMimeType: "application/json",
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                riskLevel: { type: Type.STRING, description: "Must be one of: High, Moderate, Low" },
+                summary: { type: Type.STRING },
+                findings: { type: Type.ARRAY, items: { type: Type.STRING } },
+                recommendedFixes: { type: Type.ARRAY, items: { type: Type.STRING } },
+                estimatedImpact: { type: Type.STRING },
+              },
+              required: ["riskLevel", "summary", "findings", "recommendedFixes", "estimatedImpact"],
+            },
+          });
+
+          const parsed = JSON.parse((response.text ?? "{}").trim()) as Record<string, unknown>;
+          return jsonResponse(parsed);
+        } catch (err) {
+          if (env.AI && isTransientCapacityError(err)) {
+            return jsonResponse(await runVisionViaWorkersAi());
+          }
+          throw err;
+        }
+      }
+
+      if (env.AI) {
+        return jsonResponse(await runVisionViaWorkersAi());
+      }
+
+      throw getGeminiClient(env);
     } catch (err) {
       const formatted = formatGeminiError(err);
       return jsonResponse({ error: formatted.message }, formatted.status);
@@ -1446,7 +1672,7 @@ Write summary, findings, recommendedFixes, and estimatedImpact in ${language}.`;
     }
 
     try {
-      const ai = getGeminiClient(env);
+      const hasGemini = Boolean(resolveGeminiApiKey(env));
       const airBlock = airReport
         ? `City: ${airReport.location.name}, ${airReport.location.country}; Current US AQI: ${Math.round(airReport.current.usAqi)} (${airReport.category.label}); PM2.5: ${airReport.current.pm25.toFixed(1)} µg/m³ (WHO 24h guideline: 15 µg/m³).`
         : "";
@@ -1461,22 +1687,47 @@ ${contextNotes ? `Additional Context: ${contextNotes}` : ""}
 
 Keep the tone collaborative, concise (under 250 words), grounded in public health evidence (WHO PM2.5 guideline 15 µg/m³ and classroom/workplace filtration benefits), and ready to copy and send.`;
 
-      const response = await generateWithResilience(ai, {
-        contents: prompt,
-        systemInstruction: `Write clear, respectful civic advocacy letters in ${language} that cite real local AQI/PM2.5 data accurately and propose constructive solutions.`,
-        responseMimeType: "application/json",
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            subject: { type: Type.STRING },
-            body: { type: Type.STRING },
-          },
-          required: ["subject", "body"],
-        },
-      });
+      const sysInstruction = `Write clear, respectful civic advocacy letters in ${language} that cite real local AQI/PM2.5 data accurately and propose constructive solutions.`;
+      const letterJsonPrompt = `${prompt}\n\nReturn ONLY valid JSON: {"subject":"...","body":"..."}`;
 
-      const parsed = JSON.parse((response.text ?? "{}").trim()) as Record<string, unknown>;
-      return jsonResponse(parsed);
+      const runLetterViaWorkersAi = async () => {
+        if (!env.AI) throw new Error("Workers AI binding unavailable.");
+        const raw = await runWorkersAiText(env.AI, sysInstruction, letterJsonPrompt, true);
+        return extractJsonObject(raw);
+      };
+
+      if (hasGemini) {
+        try {
+          const ai = getGeminiClient(env);
+          const response = await generateWithResilience(ai, {
+            contents: prompt,
+            systemInstruction: sysInstruction,
+            responseMimeType: "application/json",
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                subject: { type: Type.STRING },
+                body: { type: Type.STRING },
+              },
+              required: ["subject", "body"],
+            },
+          });
+
+          const parsed = JSON.parse((response.text ?? "{}").trim()) as Record<string, unknown>;
+          return jsonResponse(parsed);
+        } catch (err) {
+          if (env.AI && isTransientCapacityError(err)) {
+            return jsonResponse(await runLetterViaWorkersAi());
+          }
+          throw err;
+        }
+      }
+
+      if (env.AI) {
+        return jsonResponse(await runLetterViaWorkersAi());
+      }
+
+      throw getGeminiClient(env);
     } catch (err) {
       const formatted = formatGeminiError(err);
       return jsonResponse({ error: formatted.message }, formatted.status);

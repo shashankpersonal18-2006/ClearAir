@@ -153,7 +153,7 @@ export function SidebarLayout({
           </div>
           <div className="min-w-0">
             <div className="font-display text-base font-bold tracking-tight text-white truncate">
-              Clear Air Coach
+              ClearAir
             </div>
             <div className="text-[11px] text-indigo-300 truncate">
               Winter Smog Guidance

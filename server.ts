@@ -22,7 +22,12 @@ const __dirname = path.dirname(__filename);
 const PORT = 3000;
 
 function getGeminiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
+  const apiKey = (
+    process.env.GEMINI_API_KEY ||
+    process.env.GOOGLE_GEMINI_API_KEY ||
+    process.env.GOOGLE_API_KEY ||
+    ""
+  ).trim();
   if (!apiKey || apiKey === "MY_GEMINI_API_KEY") {
     throw new Error("GEMINI_API_KEY is not configured. Add a valid key in Settings > Secrets.");
   }
@@ -1304,7 +1309,7 @@ Respond naturally in ${language}.`;
 
       let response;
       let searchFallbackUsed = false;
-      const sysInstruction = `You are Clear Air Coach, a practical, empathetic environmental health and community resilience specialist. Answer clearly in ${language} using the live local air quality readings and household setup. Explain the direct cause-and-effect impact of recommended actions. Include a brief medical disclaimer if symptoms like chest tightness, wheezing, or shortness of breath are mentioned.`;
+      const sysInstruction = `You are ClearAir, a practical, empathetic environmental health and community resilience specialist. Answer clearly in ${language} using the live local air quality readings and household setup. Explain the direct cause-and-effect impact of recommended actions. Include a brief medical disclaimer if symptoms like chest tightness, wheezing, or shortness of breath are mentioned.`;
       try {
         response = await generateWithResilience(ai, {
           contents: prompt,

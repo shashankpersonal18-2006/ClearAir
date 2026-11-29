@@ -63,7 +63,7 @@ export function AskCoachView({ airReport, profile, language }: AskCoachViewProps
         error?: string;
       };
       if (!resp.ok) {
-        setError(data.error ?? "Could not reach Clear Air Coach.");
+        setError(data.error ?? "Could not reach ClearAir.");
       } else {
         setMessages((prev) => [
           ...prev,
@@ -77,7 +77,7 @@ export function AskCoachView({ airReport, profile, language }: AskCoachViewProps
         ]);
       }
     } catch {
-      setError("Network error contacting Clear Air Coach.");
+      setError("Network error contacting ClearAir.");
     } finally {
       setLoading(false);
     }
@@ -90,7 +90,7 @@ export function AskCoachView({ airReport, profile, language }: AskCoachViewProps
         <div className="flex items-center gap-2.5">
           <MessageSquare className="w-4 h-4 text-teal-400" aria-hidden="true" />
           <div>
-            <h1 className="font-display text-lg font-bold">Ask Clear Air Coach</h1>
+            <h1 className="font-display text-lg font-bold">Ask ClearAir</h1>
             <p className="text-xs text-indigo-200">
               {airReport
                 ? `Grounded in ${airReport.location.name} (${airReport.current.pm25.toFixed(1)} µg/m³ PM2.5 · US AQI ${Math.round(airReport.current.usAqi)})`
@@ -168,7 +168,7 @@ export function AskCoachView({ airReport, profile, language }: AskCoachViewProps
 
         {loading && (
           <div className="text-xs text-slate-500 dark:text-slate-400">
-            Clear Air Coach is preparing guidance...
+            ClearAir is preparing guidance...
           </div>
         )}
 
@@ -195,7 +195,7 @@ export function AskCoachView({ airReport, profile, language }: AskCoachViewProps
           value={input}
           onChange={(e) => setInput(e.target.value)}
           placeholder="Ask about indoor hacks, masks, school commutes, or winter smog..."
-          aria-label="Ask Clear Air Coach"
+          aria-label="Ask ClearAir"
           className="flex-1 h-10 px-3 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:border-indigo-600"
         />
         <button

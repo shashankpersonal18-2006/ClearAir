@@ -68,7 +68,7 @@ const BASE_EN: UiStrings = {
     useGps: "Use GPS",
   },
   today: {
-    coachSummaryTitle: "Clear Air Coach Summary",
+    coachSummaryTitle: "ClearAir Summary",
     whatsOkayTitle: "What's okay today?",
     next24Title: "Next 24 hours",
     fiveDayTitle: "5-day outlook",
@@ -97,7 +97,7 @@ const TRANSLATIONS: Record<string, UiStrings> = {
       useGps: "जीपीएस",
     },
     today: {
-      coachSummaryTitle: "क्लियर एयर कोच सारांश",
+      coachSummaryTitle: "ClearAir सारांश",
       whatsOkayTitle: "आज क्या सुरक्षित है?",
       next24Title: "अगले 24 घंटे",
       fiveDayTitle: "5-दिन का पूर्वानुमान",
@@ -123,7 +123,7 @@ const TRANSLATIONS: Record<string, UiStrings> = {
       useGps: "জিপিএস",
     },
     today: {
-      coachSummaryTitle: "ক্লিয়ার এয়ার কোচ সারসংক্ষেপ",
+      coachSummaryTitle: "ClearAir সারসংক্ষেপ",
       whatsOkayTitle: "আজ কী কী নিরাপদ?",
       next24Title: "পরবর্তী ২৪ ঘণ্টা",
       fiveDayTitle: "৫ দিনের পূর্বাভাস",
@@ -149,7 +149,7 @@ const TRANSLATIONS: Record<string, UiStrings> = {
       useGps: "ஜிபிஎஸ்",
     },
     today: {
-      coachSummaryTitle: "கிளியர் ஏர் ஆலோசகர் சுருக்கம்",
+      coachSummaryTitle: "ClearAir சுருக்கம்",
       whatsOkayTitle: "இன்று எது பாதுகாப்பானது?",
       next24Title: "அடுத்த 24 மணி நேரம்",
       fiveDayTitle: "5-நாள் முன்னறிவிப்பு",
@@ -175,7 +175,7 @@ const TRANSLATIONS: Record<string, UiStrings> = {
       useGps: "జీపీఎస్",
     },
     today: {
-      coachSummaryTitle: "క్లియర్ ఎయిర్ కోచ్ సారాంశం",
+      coachSummaryTitle: "ClearAir సారాంశం",
       whatsOkayTitle: "ఈరోజు ఏది సురక్షితం?",
       next24Title: "తదుపరి 24 గంటలు",
       fiveDayTitle: "5-రోజుల అంచనా",
@@ -201,7 +201,7 @@ const TRANSLATIONS: Record<string, UiStrings> = {
       useGps: "जीपीएस",
     },
     today: {
-      coachSummaryTitle: "क्लिअर एअर कोच सारांश",
+      coachSummaryTitle: "ClearAir सारांश",
       whatsOkayTitle: "आज काय सुरक्षित आहे?",
       next24Title: "पुढील २४ तास",
       fiveDayTitle: "५-दिवसांचा अंदाज",
@@ -227,7 +227,7 @@ const TRANSLATIONS: Record<string, UiStrings> = {
       useGps: "જીપીએસ",
     },
     today: {
-      coachSummaryTitle: "ક્લિયર એર કોચ સારાંશ",
+      coachSummaryTitle: "ClearAir સારાંશ",
       whatsOkayTitle: "આજે શું સુરક્ષિત છે?",
       next24Title: "આગામી ૨૪ કલાક",
       fiveDayTitle: "૫-દિવસનો અંદાજ",
@@ -253,7 +253,7 @@ const TRANSLATIONS: Record<string, UiStrings> = {
       useGps: "ಜಿಪಿಎಸ್",
     },
     today: {
-      coachSummaryTitle: "ಕ್ಲಿಯರ್ ಏರ್ ಕೋಚ್ ಸಾರಾಂಶ",
+      coachSummaryTitle: "ClearAir ಸಾರಾಂಶ",
       whatsOkayTitle: "ಇಂದು ಏನು ಸುರಕ್ಷಿತ?",
       next24Title: "ಮುಂದಿನ 24 ಗಂಟೆಗಳು",
       fiveDayTitle: "5-ದಿನದ ಮುನ್ಸೂಚನೆ",
@@ -279,7 +279,7 @@ const TRANSLATIONS: Record<string, UiStrings> = {
       useGps: "ജിപിഎസ്",
     },
     today: {
-      coachSummaryTitle: "ക്ലിയർ എയർ കോച്ച് സംഗ്രഹം",
+      coachSummaryTitle: "ClearAir സംഗ്രഹം",
       whatsOkayTitle: "ഇന്ന് എന്താണ് സുരക്ഷിതം?",
       next24Title: "അടുത്ത 24 മണിക്കൂർ",
       fiveDayTitle: "5-ദിവസത്തെ പ്രവചനം",
@@ -305,7 +305,7 @@ const TRANSLATIONS: Record<string, UiStrings> = {
       useGps: "ਜੀਪੀਐਸ",
     },
     today: {
-      coachSummaryTitle: "ਕਲੀਅਰ ਏਅਰ ਕੋਚ ਸਾਰ",
+      coachSummaryTitle: "ClearAir ਸਾਰ",
       whatsOkayTitle: "ਅੱਜ ਕੀ ਸੁਰੱਖਿਅਤ ਹੈ?",
       next24Title: "ਅਗਲੇ 24 ਘੰਟੇ",
       fiveDayTitle: "5-ਦਿਨ ਦਾ ਅਨੁਮਾਨ",
@@ -331,7 +331,7 @@ const TRANSLATIONS: Record<string, UiStrings> = {
       useGps: "定位",
     },
     today: {
-      coachSummaryTitle: "空气防护教练摘要",
+      coachSummaryTitle: "ClearAir 摘要",
       whatsOkayTitle: "今日活动建议",
       next24Title: "未来24小时趋势",
       fiveDayTitle: "5日空气展望",
@@ -357,7 +357,7 @@ const TRANSLATIONS: Record<string, UiStrings> = {
       useGps: "Użyj GPS",
     },
     today: {
-      coachSummaryTitle: "Podsumowanie Clear Air Coach",
+      coachSummaryTitle: "Podsumowanie ClearAir",
       whatsOkayTitle: "Co jest dziś bezpieczne?",
       next24Title: "Najbliższe 24 godziny",
       fiveDayTitle: "Prognoza 5-dniowa",
@@ -383,7 +383,7 @@ const TRANSLATIONS: Record<string, UiStrings> = {
       useGps: "GPS nutzen",
     },
     today: {
-      coachSummaryTitle: "Clear Air Coach Zusammenfassung",
+      coachSummaryTitle: "ClearAir Zusammenfassung",
       whatsOkayTitle: "Was ist heute ratsam?",
       next24Title: "Nächste 24 Stunden",
       fiveDayTitle: "5-Tage-Ausblick",
@@ -409,7 +409,7 @@ const TRANSLATIONS: Record<string, UiStrings> = {
       useGps: "Usar GPS",
     },
     today: {
-      coachSummaryTitle: "Resumen de Clear Air Coach",
+      coachSummaryTitle: "Resumen de ClearAir",
       whatsOkayTitle: "¿Qué es seguro hoy?",
       next24Title: "Próximas 24 horas",
       fiveDayTitle: "Pronóstico a 5 días",

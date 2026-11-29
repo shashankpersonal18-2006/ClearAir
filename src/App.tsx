@@ -330,7 +330,7 @@ export default function App() {
     lastNotifiedKeyRef.current = notifyKey;
 
     try {
-      new Notification(`Clear Air Coach: ${activeAirReport.location.name} AQI ${currentAqi}`, {
+      new Notification(`ClearAir: ${activeAirReport.location.name} AQI ${currentAqi}`, {
         body: `${highest.label} threshold reached. PM2.5 is ${activeAirReport.current.pm25.toFixed(1)} µg/m³. Cleanest window: ${activeAirReport.cleanestWindow.label}.`,
       });
     } catch {
@@ -430,7 +430,7 @@ export default function App() {
     const aqi = activeAirReport ? Math.round(activeAirReport.current.usAqi) : 142;
     if (typeof window !== "undefined" && "Notification" in window && Notification.permission === "granted") {
       try {
-        new Notification(`Clear Air Coach Test: ${city} AQI ${aqi}`, {
+        new Notification(`ClearAir Test: ${city} AQI ${aqi}`, {
           body: "Push notifications are active for your selected AQI thresholds.",
         });
         setNotifFeedback(`Test alert sent for ${city} (US AQI ${aqi}).`);
