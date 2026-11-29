@@ -527,6 +527,16 @@ export async function handleApiRequest(request: Request, env: WorkerEnv): Promis
   const path = url.pathname;
   const method = request.method.toUpperCase();
 
+  if (method === "OPTIONS") {
+    return new Response(null, {
+      status: 204,
+      headers: {
+        "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+        "Access-Control-Allow-Headers": "Content-Type",
+      },
+    });
+  }
+
   if (path === "/api/health" && method === "GET") {
     return jsonResponse({ ok: true, runtime: "cloudflare", timestamp: new Date().toISOString() });
   }
