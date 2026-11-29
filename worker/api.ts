@@ -24,10 +24,23 @@ function jsonResponse(data: unknown, status = 200): Response {
   });
 }
 
+function resolveGeminiApiKey(env: WorkerEnv): string {
+  const fromEnv = typeof env.GEMINI_API_KEY === "string" ? env.GEMINI_API_KEY.trim() : "";
+  const fromProcess =
+    typeof process !== "undefined" && typeof process.env?.GEMINI_API_KEY === "string"
+      ? process.env.GEMINI_API_KEY.trim()
+      : "";
+  const key = fromEnv || fromProcess;
+  if (!key || key === "MY_GEMINI_API_KEY") return "";
+  return key;
+}
+
 function getGeminiClient(env: WorkerEnv): GoogleGenAI {
-  const apiKey = env.GEMINI_API_KEY;
-  if (!apiKey || apiKey === "MY_GEMINI_API_KEY") {
-    throw new Error("GEMINI_API_KEY is not configured. Add it as a Cloudflare secret.");
+  const apiKey = resolveGeminiApiKey(env);
+  if (!apiKey) {
+    throw new Error(
+      "GEMINI_API_KEY is not configured. Add it as a Cloudflare secret (Workers & Pages -> Settings -> Variables and Secrets -> GEMINI_API_KEY) and redeploy."
+    );
   }
   return new GoogleGenAI({
     apiKey,
@@ -538,7 +551,12 @@ export async function handleApiRequest(request: Request, env: WorkerEnv): Promis
   }
 
   if (path === "/api/health" && method === "GET") {
-    return jsonResponse({ ok: true, runtime: "cloudflare", timestamp: new Date().toISOString() });
+    return jsonResponse({
+      ok: true,
+      runtime: "cloudflare",
+      aiConfigured: Boolean(resolveGeminiApiKey(env)),
+      timestamp: new Date().toISOString(),
+    });
   }
 
   if (path === "/api/location/search" && method === "GET") {
