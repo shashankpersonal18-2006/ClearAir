@@ -106,6 +106,15 @@ export function ImpactView({
 
   return (
     <div className="space-y-6">
+      <div>
+        <p className="text-xs font-medium text-indigo-700 dark:text-teal-400">
+          Exposure Reduction &amp; Personal Milestones
+        </p>
+        <h1 className="mt-0.5 font-display text-2xl font-bold text-slate-900 dark:text-white">
+          Impact &amp; what-if simulator
+        </h1>
+      </div>
+
       {/* Progress KPI Row */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
@@ -274,7 +283,7 @@ export function ImpactView({
           <div className="lg:col-span-7 space-y-4">
             <div>
               <div className="flex justify-between text-xs mb-1">
-                <label className="font-medium text-slate-700 dark:text-slate-300">
+                <label htmlFor="sim-pm25-range" className="font-medium text-slate-700 dark:text-slate-300">
                   Outdoor PM2.5 (µg/m³)
                 </label>
                 <span className="font-mono font-semibold text-slate-900 dark:text-white tabular-nums">
@@ -282,6 +291,7 @@ export function ImpactView({
                 </span>
               </div>
               <input
+                id="sim-pm25-range"
                 type="range"
                 min={5}
                 max={350}
@@ -295,7 +305,7 @@ export function ImpactView({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
                 <div className="flex justify-between text-xs mb-1">
-                  <label className="font-medium text-slate-700 dark:text-slate-300">
+                  <label htmlFor="sim-outdoor-hours" className="font-medium text-slate-700 dark:text-slate-300">
                     Outdoor hours / day
                   </label>
                   <span className="font-mono font-semibold text-slate-900 dark:text-white tabular-nums">
@@ -303,6 +313,7 @@ export function ImpactView({
                   </span>
                 </div>
                 <input
+                  id="sim-outdoor-hours"
                   type="range"
                   min={0}
                   max={6}
@@ -315,7 +326,7 @@ export function ImpactView({
 
               <div>
                 <div className="flex justify-between text-xs mb-1">
-                  <label className="font-medium text-slate-700 dark:text-slate-300">
+                  <label htmlFor="sim-commute-hours" className="font-medium text-slate-700 dark:text-slate-300">
                     Commute hours / day
                   </label>
                   <span className="font-mono font-semibold text-slate-900 dark:text-white tabular-nums">
@@ -323,6 +334,7 @@ export function ImpactView({
                   </span>
                 </div>
                 <input
+                  id="sim-commute-hours"
                   type="range"
                   min={0}
                   max={4}
@@ -336,10 +348,11 @@ export function ImpactView({
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-center">
               <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                <label htmlFor="sim-commute-mode" className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
                   Commute mode
                 </label>
                 <select
+                  id="sim-commute-mode"
                   value={commuteMode}
                   onChange={(e) =>
                     touchSimulator(() =>

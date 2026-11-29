@@ -13,6 +13,7 @@ import type {
   GeoLocation,
   HouseholdProfile,
   ImpactProgress,
+  ManualPollutantInput,
   ModelAssumptions,
   NavSection,
   NotificationSettings,
@@ -30,6 +31,15 @@ import {
   cigaretteEquivalentsPerDay,
   estimateIndoorLevels,
 } from "./utils/airCalculations";
+import { evaluateAlertThresholds } from "./utils/alerts";
+import {
+  readStoredString,
+  resolveLanguageCode,
+  resolveTheme,
+  toggleThemeValue,
+  writeStoredString,
+} from "./utils/preferences";
+import { safeReadJsonResponse, sanitizePlainText } from "./utils/security";
 
 const DEFAULT_LOCATION: GeoLocation = {
   id: "delhi",
@@ -89,21 +99,22 @@ function loadNotificationSettings(): NotificationSettings {
 
 export default function App() {
   const [activeSection, setActiveSection] = useState<NavSection>("today");
-  const [language, setLanguage] = useState<string>(() => {
-    try {
-      return localStorage.getItem("clearair_lang_v1") || "en";
-    } catch {
-      return "en";
-    }
-  });
-  const [theme, setTheme] = useState<"light" | "dark">(() => {
-    try {
-      return localStorage.getItem("clearair_theme_v1") === "dark" ? "dark" : "light";
-    } catch {
-      return "light";
-    }
-  });
+  const [language, setLanguage] = useState<string>(() =>
+    resolveLanguageCode(
+      readStoredString(typeof window !== "undefined" ? window.localStorage : undefined, "clearair_lang_v1", "en")
+    )
+  );
+  const [theme, setTheme] = useState<"light" | "dark">(() =>
+    resolveTheme(
+      readStoredString(typeof window !== "undefined" ? window.localStorage : undefined, "clearair_theme_v1", "light")
+    )
+  );
   const [smogPreset, setSmogPreset] = useState<SmogPresetId>("live");
+  const [manualPollutants, setManualPollutants] = useState<ManualPollutantInput>({
+    aqi: 153,
+    pm25: 60,
+    pm10: 87,
+  });
 
   const [activeLocation, setActiveLocation] = useState<GeoLocation>(DEFAULT_LOCATION);
   const [profile, setProfile] = useState<HouseholdProfile>(() => {
@@ -169,8 +180,8 @@ export default function App() {
   const lastNotifiedKeyRef = useRef<string>("");
 
   const activeAirReport = useMemo(
-    () => buildSimulatedReport(liveAirReport, smogPreset),
-    [liveAirReport, smogPreset]
+    () => buildSimulatedReport(liveAirReport, smogPreset, manualPollutants),
+    [liveAirReport, smogPreset, manualPollutants]
   );
 
   // Sync theme class on document root
@@ -178,19 +189,11 @@ export default function App() {
     const root = document.documentElement;
     if (theme === "dark") root.classList.add("dark");
     else root.classList.remove("dark");
-    try {
-      localStorage.setItem("clearair_theme_v1", theme);
-    } catch {
-      // ignore
-    }
+    writeStoredString(typeof window !== "undefined" ? window.localStorage : undefined, "clearair_theme_v1", theme);
   }, [theme]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem("clearair_lang_v1", language);
-    } catch {
-      // ignore
-    }
+    writeStoredString(typeof window !== "undefined" ? window.localStorage : undefined, "clearair_lang_v1", language);
   }, [language]);
 
   useEffect(() => {
@@ -267,11 +270,11 @@ export default function App() {
       if (loc.admin1) params.set("admin1", loc.admin1);
 
       const resp = await fetch(`/api/air-quality?${params.toString()}`);
-      const data = (await resp.json()) as AirQualityReport & { error?: string };
-      if (!resp.ok) {
-        setAirError(data.error ?? "Unable to load live air quality telemetry.");
+      const parsed = await safeReadJsonResponse<AirQualityReport>(resp);
+      if (!parsed.ok || !parsed.data) {
+        setAirError(parsed.error ?? "Unable to load live air quality telemetry.");
       } else {
-        setLiveAirReport(data);
+        setLiveAirReport(parsed.data);
       }
     } catch {
       setAirError("Network error fetching local air quality data.");
@@ -298,11 +301,11 @@ export default function App() {
             language: getLanguageName(langCode),
           }),
         });
-        const data = (await resp.json()) as TailoredPlan & { error?: string };
-        if (!resp.ok) {
-          setPlanError(data.error ?? "Unable to personalize brief right now.");
+        const parsed = await safeReadJsonResponse<TailoredPlan>(resp);
+        if (!parsed.ok || !parsed.data || !parsed.data.summary?.trim()) {
+          setPlanError(parsed.error ?? "Unable to personalize brief right now (empty AI response).");
         } else {
-          setPlan(data);
+          setPlan(parsed.data);
         }
       } catch {
         setPlanError("Network error while personalizing brief.");
@@ -320,11 +323,10 @@ export default function App() {
     if (Notification.permission !== "granted") return;
 
     const currentAqi = Math.round(activeAirReport.current.usAqi);
-    const breached = notifSettings.thresholds.filter((t) => t.enabled && currentAqi >= t.threshold);
-    if (breached.length === 0) return;
+    const evaluation = evaluateAlertThresholds(currentAqi, notifSettings, new Date());
+    if (!evaluation.triggered || !evaluation.highestThreshold) return;
 
-    breached.sort((a, b) => b.threshold - a.threshold);
-    const highest = breached[0];
+    const highest = evaluation.highestThreshold;
     const notifyKey = `${activeAirReport.location.id}-${highest.threshold}-${smogPreset}`;
     if (lastNotifiedKeyRef.current === notifyKey) return;
     lastNotifiedKeyRef.current = notifyKey;
@@ -472,14 +474,19 @@ export default function App() {
     whyItWorks: string;
     costEffort: string;
   }) => {
+    const cleanTitle = sanitizePlainText(newItem.title, 180);
+    if (!cleanTitle) return;
+    const cleanReason =
+      sanitizePlainText(newItem.whyItWorks, 280) ||
+      "Reduces household particulate inhalation or winter neighborhood combustion emissions.";
     setChecklist((prev) => [
       {
         id: `custom-${Date.now()}`,
-        title: newItem.title,
+        title: cleanTitle,
         category: newItem.category,
-        whyItWorks: newItem.whyItWorks,
+        whyItWorks: cleanReason,
         doseReduction: "Household custom goal",
-        costEffort: newItem.costEffort,
+        costEffort: sanitizePlainText(newItem.costEffort, 60) || "Custom action",
         co2SavedKg: 0,
         completed: false,
       },
@@ -498,11 +505,13 @@ export default function App() {
         activeSection={activeSection}
         onSelectSection={setActiveSection}
         language={language}
-        onChangeLanguage={(code) => setLanguage(code)}
+        onChangeLanguage={(code) => setLanguage(resolveLanguageCode(code))}
         theme={theme}
-        onToggleTheme={() => setTheme((t) => (t === "light" ? "dark" : "light"))}
+        onToggleTheme={() => setTheme((t) => toggleThemeValue(t))}
         smogPreset={smogPreset}
         onChangeSmogPreset={setSmogPreset}
+        manualPollutants={manualPollutants}
+        onChangeManualPollutants={setManualPollutants}
         airReport={activeAirReport}
         activeLocation={activeLocation}
         onSelectLocation={(loc) => {
@@ -591,6 +600,7 @@ export default function App() {
             airReport={activeAirReport}
             loadingAir={loadingAir}
             airError={airError}
+            onRetryAir={() => fetchAirQuality(activeLocation)}
             plan={plan}
             loadingPlan={loadingPlan}
             planError={planError}
@@ -679,7 +689,8 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setProfileModalOpen(false)}
-                className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+                aria-label="Close household setup modal"
+                className="p-1 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -697,6 +708,7 @@ export default function App() {
                       <button
                         key={grp}
                         type="button"
+                        aria-pressed={active}
                         onClick={() =>
                           setProfile((prev) => ({
                             ...prev,
@@ -721,10 +733,11 @@ export default function App() {
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
               <div>
-                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                <label htmlFor="profile-heating-select" className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
                   Heating system
                 </label>
                 <select
+                  id="profile-heating-select"
                   value={profile.heatingSystem}
                   onChange={(e) =>
                     setProfile((p) => ({
@@ -742,10 +755,11 @@ export default function App() {
               </div>
 
               <div>
-                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                <label htmlFor="profile-cooking-select" className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
                   Cooking fuel
                 </label>
                 <select
+                  id="profile-cooking-select"
                   value={profile.cookingFuel}
                   onChange={(e) =>
                     setProfile((p) => ({
@@ -762,10 +776,11 @@ export default function App() {
               </div>
 
               <div>
-                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                <label htmlFor="profile-filtration-select" className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
                   Indoor filtration
                 </label>
                 <select
+                  id="profile-filtration-select"
                   value={profile.filtrationSetup}
                   onChange={(e) =>
                     setProfile((p) => ({
@@ -783,10 +798,11 @@ export default function App() {
               </div>
 
               <div>
-                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                <label htmlFor="profile-commute-select" className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
                   Primary commute
                 </label>
                 <select
+                  id="profile-commute-select"
                   value={profile.commuteMode}
                   onChange={(e) =>
                     setProfile((p) => ({

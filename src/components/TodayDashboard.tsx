@@ -15,7 +15,7 @@ import type {
   NavSection,
   TailoredPlan,
 } from "../types/air";
-import { getUiStrings } from "../i18n/translations";
+import { getLocalizedCategoryLabel, getUiStrings } from "../i18n/translations";
 import {
   cigaretteEquivalentsPerDay,
   estimateIndoorLevels,
@@ -27,6 +27,7 @@ interface TodayDashboardProps {
   airReport: AirQualityReport | null;
   loadingAir: boolean;
   airError: string | null;
+  onRetryAir?: () => void;
   plan: TailoredPlan | null;
   loadingPlan: boolean;
   planError: string | null;
@@ -76,6 +77,7 @@ export function TodayDashboard({
   airReport,
   loadingAir,
   airError,
+  onRetryAir,
   plan,
   loadingPlan,
   planError,
@@ -89,7 +91,7 @@ export function TodayDashboard({
 
   if (loadingAir && !airReport) {
     return (
-      <div className="space-y-6 animate-pulse">
+      <div className="space-y-6 animate-pulse" aria-busy="true" aria-label="Loading air quality telemetry">
         <div className="h-56 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl" />
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
           {[1, 2, 3, 4].map((i) => (
@@ -107,9 +109,18 @@ export function TodayDashboard({
     return (
       <div
         role="alert"
-        className="p-6 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 rounded-xl text-sm text-rose-800 dark:text-rose-200"
+        className="p-6 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 rounded-xl text-sm text-rose-800 dark:text-rose-200 flex flex-wrap items-center justify-between gap-3"
       >
-        {airError}
+        <span>{airError}</span>
+        {onRetryAir && (
+          <button
+            type="button"
+            onClick={onRetryAir}
+            className="px-3.5 py-2 text-xs font-semibold text-white bg-rose-700 hover:bg-rose-800 rounded-lg cursor-pointer"
+          >
+            Retry Telemetry
+          </button>
+        )}
       </div>
     );
   }
@@ -217,7 +228,7 @@ export function TodayDashboard({
               </h1>
             </div>
             <span className={`text-xs font-semibold ${accent.text} text-right`}>
-              {airReport.category.label}
+              {getLocalizedCategoryLabel(language, airReport.category.label)}
             </span>
           </div>
 

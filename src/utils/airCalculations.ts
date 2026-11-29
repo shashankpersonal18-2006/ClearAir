@@ -4,6 +4,7 @@ import type {
   DailyForecastPoint,
   HourlyAirPoint,
   ImpactProgress,
+  ManualPollutantInput,
   ModelAssumptions,
   NotificationSettings,
   PlanChecklistItem,
@@ -25,17 +26,51 @@ export const SMOG_PRESETS: Array<{ id: SmogPresetId; label: string; pm25?: numbe
   { id: "pm60", label: "PM2.5 60", pm25: 60 },
   { id: "pm150", label: "PM2.5 150", pm25: 150 },
   { id: "pm320", label: "PM2.5 320", pm25: 320 },
+  { id: "custom", label: "Custom" },
+];
+
+const PM25_BREAKPOINTS = [
+  { cLow: 0, cHigh: 12.0, iLow: 0, iHigh: 50 },
+  { cLow: 12.1, cHigh: 35.4, iLow: 51, iHigh: 100 },
+  { cLow: 35.5, cHigh: 55.4, iLow: 101, iHigh: 150 },
+  { cLow: 55.5, cHigh: 150.4, iLow: 151, iHigh: 200 },
+  { cLow: 150.5, cHigh: 250.4, iLow: 201, iHigh: 300 },
+  { cLow: 250.5, cHigh: 500.4, iLow: 301, iHigh: 500 },
 ];
 
 export function pm25ToUsAqi(pm25: number): number {
+  if (!Number.isFinite(pm25)) return 0;
   const c = Math.max(0, Math.floor(pm25 * 10) / 10);
+  for (const b of PM25_BREAKPOINTS) {
+    if (c <= b.cHigh) {
+      return Math.round(((b.iHigh - b.iLow) / (b.cHigh - b.cLow)) * (c - b.cLow) + b.iLow);
+    }
+  }
+  return 500;
+}
+
+export function usAqiToPm25(usAqi: number): number {
+  if (!Number.isFinite(usAqi)) return 0;
+  const aqi = Math.max(0, Math.min(500, Math.round(usAqi)));
+  for (const b of PM25_BREAKPOINTS) {
+    if (aqi <= b.iHigh) {
+      const val = ((aqi - b.iLow) / (b.iHigh - b.iLow)) * (b.cHigh - b.cLow) + b.cLow;
+      return Math.round(val * 10) / 10;
+    }
+  }
+  return 500.4;
+}
+
+export function pm10ToUsAqi(pm10: number): number {
+  if (!Number.isFinite(pm10)) return 0;
+  const c = Math.max(0, Math.floor(pm10));
   const bps = [
-    { cLow: 0, cHigh: 12.0, iLow: 0, iHigh: 50 },
-    { cLow: 12.1, cHigh: 35.4, iLow: 51, iHigh: 100 },
-    { cLow: 35.5, cHigh: 55.4, iLow: 101, iHigh: 150 },
-    { cLow: 55.5, cHigh: 150.4, iLow: 151, iHigh: 200 },
-    { cLow: 150.5, cHigh: 250.4, iLow: 201, iHigh: 300 },
-    { cLow: 250.5, cHigh: 500.4, iLow: 301, iHigh: 500 },
+    { cLow: 0, cHigh: 54, iLow: 0, iHigh: 50 },
+    { cLow: 55, cHigh: 154, iLow: 51, iHigh: 100 },
+    { cLow: 155, cHigh: 254, iLow: 101, iHigh: 150 },
+    { cLow: 255, cHigh: 354, iLow: 151, iHigh: 200 },
+    { cLow: 355, cHigh: 424, iLow: 201, iHigh: 300 },
+    { cLow: 425, cHigh: 604, iLow: 301, iHigh: 500 },
   ];
   for (const b of bps) {
     if (c <= b.cHigh) {
@@ -94,11 +129,24 @@ export function classifyPm25OrAqi(usAqi: number): AirQualityReport["category"] {
   };
 }
 
-export function buildSimulatedReport(base: AirQualityReport | null, presetId: SmogPresetId): AirQualityReport | null {
+export function buildSimulatedReport(
+  base: AirQualityReport | null,
+  presetId: SmogPresetId,
+  customInput?: ManualPollutantInput
+): AirQualityReport | null {
   if (!base || presetId === "live") return base;
-  const targetPm = SMOG_PRESETS.find((p) => p.id === presetId)?.pm25 ?? 60;
-  const targetAqi = pm25ToUsAqi(targetPm);
-  const pm10 = Math.round(targetPm * 1.45 * 10) / 10;
+  const targetPm =
+    presetId === "custom" && customInput
+      ? Math.max(0, Math.min(1000, Math.round(customInput.pm25 * 10) / 10))
+      : SMOG_PRESETS.find((p) => p.id === presetId)?.pm25 ?? 60;
+  const pm10 =
+    presetId === "custom" && customInput
+      ? Math.max(0, Math.min(1500, Math.round(customInput.pm10 * 10) / 10))
+      : Math.round(targetPm * 1.45 * 10) / 10;
+  const targetAqi =
+    presetId === "custom" && customInput
+      ? Math.max(0, Math.min(500, Math.round(customInput.aqi)))
+      : Math.max(pm25ToUsAqi(targetPm), pm10ToUsAqi(pm10));
   const no2 = Math.round((14 + targetPm * 0.34) * 10) / 10;
 
   const now = new Date();
@@ -166,7 +214,10 @@ export function buildSimulatedReport(base: AirQualityReport | null, presetId: Sm
   return {
     ...base,
     isSimulated: true,
-    simulationLabel: `Manual simulation · PM2.5 ${targetPm} µg/m³`,
+    simulationLabel:
+      presetId === "custom"
+        ? `Manual sensor · AQI ${targetAqi} · PM2.5 ${targetPm} · PM10 ${pm10} µg/m³`
+        : `Manual simulation · PM2.5 ${targetPm} µg/m³`,
     current: {
       ...base.current,
       usAqi: targetAqi,

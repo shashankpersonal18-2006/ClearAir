@@ -28,6 +28,8 @@ import type {
 } from "../types/air";
 import { getLanguageName } from "../i18n/translations";
 import { DEFAULT_NOTIFICATION_SETTINGS } from "../utils/airCalculations";
+import { validateCustomThreshold } from "../utils/alerts";
+import { safeExternalUrl, safeReadJsonResponse, sanitizePlainText } from "../utils/security";
 
 interface CommunityViewProps {
   airReport: AirQualityReport | null;
@@ -132,6 +134,12 @@ export function CommunityView({
   });
   const [newItemLabel, setNewItemLabel] = useState("");
   const [newItemQty, setNewItemQty] = useState("");
+  const [customThresholdInput, setCustomThresholdInput] = useState(String(notifSettings.customThreshold));
+  const [customThresholdError, setCustomThresholdError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setCustomThresholdInput(String(notifSettings.customThreshold));
+  }, [notifSettings.customThreshold]);
 
   useEffect(() => {
     try {
@@ -151,13 +159,13 @@ export function CommunityView({
         const resp = await fetch(
           `/api/medical/nearby?lat=${airReport.location.latitude}&lon=${airReport.location.longitude}`
         );
-        const data = (await resp.json()) as { facilities?: MedicalFacility[]; error?: string };
+        const parsed = await safeReadJsonResponse<{ facilities?: MedicalFacility[] }>(resp);
         if (cancelled) return;
-        if (!resp.ok) {
-          setFacilitiesError(data.error ?? "Unable to load nearby clinics.");
+        if (!parsed.ok) {
+          setFacilitiesError(parsed.error ?? "Unable to load nearby clinics.");
           setFacilities([]);
         } else {
-          setFacilities(data.facilities ?? []);
+          setFacilities(parsed.data?.facilities ?? []);
         }
       } catch {
         if (!cancelled) setFacilitiesError("Could not reach nearby medical directory.");
@@ -219,7 +227,11 @@ export function CommunityView({
 
   const handleDraftLetter = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!askSummary.trim() || letterLoading) return;
+    const cleanAsk = sanitizePlainText(askSummary, 500);
+    if (!cleanAsk || letterLoading) {
+      if (!cleanAsk) setLetterError("Please describe the clean-air change you are requesting.");
+      return;
+    }
     setLetterLoading(true);
     setLetterError(null);
     try {
@@ -227,20 +239,20 @@ export function CommunityView({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          recipientType,
-          recipientName,
-          organization,
-          askSummary,
-          contextNotes,
+          recipientType: sanitizePlainText(recipientType, 60),
+          recipientName: sanitizePlainText(recipientName, 80),
+          organization: sanitizePlainText(organization, 120),
+          askSummary: cleanAsk,
+          contextNotes: sanitizePlainText(contextNotes, 600),
           airReport,
           language: getLanguageName(language),
         }),
       });
-      const data = (await resp.json()) as LetterDraft & { error?: string };
-      if (!resp.ok) {
-        setLetterError(data.error ?? "Failed to draft letter.");
+      const parsed = await safeReadJsonResponse<LetterDraft>(resp);
+      if (!parsed.ok || !parsed.data || !parsed.data.subject?.trim() || !parsed.data.body?.trim()) {
+        setLetterError(parsed.error ?? "Letter service returned an empty draft. Please try again.");
       } else {
-        setLetterDraft(data);
+        setLetterDraft(parsed.data);
         onMarkLetterWrote();
       }
     } catch {
@@ -263,7 +275,11 @@ export function CommunityView({
 
   const handleGroundedCareSearch = async (customFocus?: string) => {
     if (!airReport) return;
-    const focusToUse = customFocus ?? searchFocus;
+    const focusToUse = sanitizePlainText(customFocus ?? searchFocus, 140);
+    if (!focusToUse) {
+      setSearchWebError("Please enter a care or shelter search query.");
+      return;
+    }
     setSearchingWeb(true);
     setSearchWebError(null);
     try {
@@ -278,9 +294,12 @@ export function CommunityView({
           focus: focusToUse,
         }),
       });
-      const data = (await resp.json()) as MedicalSearchIntel & { error?: string };
-      if (!resp.ok) setSearchWebError(data.error ?? "Live search failed.");
-      else setSearchIntel(data);
+      const parsed = await safeReadJsonResponse<MedicalSearchIntel>(resp);
+      if (!parsed.ok || !parsed.data || !parsed.data.summaryMarkdown?.trim()) {
+        setSearchWebError(parsed.error ?? "Live search returned no details.");
+      } else {
+        setSearchIntel(parsed.data);
+      }
     } catch {
       setSearchWebError("Network error while searching live local resources.");
     } finally {
@@ -294,7 +313,7 @@ export function CommunityView({
     setReadiness((prev) => [
       {
         id,
-        label: `${facility.name} (${facility.category})`,
+        label: `${sanitizePlainText(facility.name, 120)} (${facility.category})`,
         category: "Monitoring",
         quantityOrStatus: `${facility.distanceKm} km away`,
         ready: true,
@@ -307,14 +326,14 @@ export function CommunityView({
 
   const handleAddReadinessItem = (e: React.FormEvent) => {
     e.preventDefault();
-    const label = newItemLabel.trim();
+    const label = sanitizePlainText(newItemLabel, 140);
     if (!label) return;
     setReadiness((prev) => [
       {
         id: `custom-${Date.now()}`,
         label,
         category: "Medication",
-        quantityOrStatus: newItemQty.trim() || "Tracked",
+        quantityOrStatus: sanitizePlainText(newItemQty, 60) || "Tracked",
         ready: false,
         note: "Custom family readiness item",
       },
@@ -428,10 +447,11 @@ export function CommunityView({
           <form onSubmit={handleDraftLetter} className="space-y-3">
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
-                <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                <label htmlFor="letter-recipient-role" className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
                   Recipient role
                 </label>
                 <select
+                  id="letter-recipient-role"
                   value={recipientType}
                   onChange={(e) => setRecipientType(e.target.value)}
                   className="w-full h-9 px-2.5 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white"
@@ -443,10 +463,11 @@ export function CommunityView({
                 </select>
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                <label htmlFor="letter-recipient-name" className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
                   Recipient name (optional)
                 </label>
                 <input
+                  id="letter-recipient-name"
                   type="text"
                   value={recipientName}
                   onChange={(e) => setRecipientName(e.target.value)}
@@ -455,10 +476,11 @@ export function CommunityView({
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                <label htmlFor="letter-org-name" className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
                   School / Building / District
                 </label>
                 <input
+                  id="letter-org-name"
                   type="text"
                   value={organization}
                   onChange={(e) => setOrganization(e.target.value)}
@@ -469,10 +491,11 @@ export function CommunityView({
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+              <label htmlFor="letter-ask-summary" className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
                 What clean-air change are you asking for?
               </label>
               <input
+                id="letter-ask-summary"
                 type="text"
                 value={askSummary}
                 onChange={(e) => setAskSummary(e.target.value)}
@@ -481,7 +504,11 @@ export function CommunityView({
             </div>
 
             <div className="flex flex-col sm:flex-row gap-2">
+              <label htmlFor="letter-context-notes" className="sr-only">
+                Optional local context
+              </label>
               <input
+                id="letter-context-notes"
                 type="text"
                 value={contextNotes}
                 onChange={(e) => setContextNotes(e.target.value)}
@@ -493,7 +520,7 @@ export function CommunityView({
                 disabled={letterLoading || !askSummary.trim()}
                 className="h-9 px-4 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60 whitespace-nowrap shrink-0"
               >
-                <Sparkles className="w-3.5 h-3.5" />
+                <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>{letterLoading ? "Drafting..." : "Draft Letter"}</span>
               </button>
             </div>
@@ -576,8 +603,12 @@ export function CommunityView({
           <div>
             <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="relative flex-1">
-                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <Search className="w-4 h-4 text-slate-500 dark:text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true" />
+                <label htmlFor="facility-filter-query" className="sr-only">
+                  Filter nearby facilities by name or street
+                </label>
                 <input
+                  id="facility-filter-query"
                   type="text"
                   value={facilityQuery}
                   onChange={(e) => setFacilityQuery(e.target.value)}
@@ -594,7 +625,7 @@ export function CommunityView({
                     className={`px-2.5 py-1.5 text-xs font-medium rounded-md whitespace-nowrap shrink-0 cursor-pointer ${
                       facilityFilter === cat
                         ? "bg-indigo-600 text-white"
-                        : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
+                        : "bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300"
                     }`}
                   >
                     {cat}
@@ -624,70 +655,75 @@ export function CommunityView({
                 </button>
               </div>
             ) : filteredFacilities.length === 0 ? (
-              <div className="p-8 text-center text-sm text-slate-500 dark:text-slate-400">
+              <div className="p-8 text-center text-sm text-slate-600 dark:text-slate-400">
                 No mapped facilities matched within 7 km.
               </div>
             ) : (
               <div className="divide-y divide-slate-200 dark:divide-slate-800 max-h-[420px] overflow-y-auto">
-                {filteredFacilities.map((fac) => (
-                  <div
-                    key={fac.id}
-                    className="px-6 py-4 hover:bg-slate-50/70 dark:hover:bg-slate-800/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                  >
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-                        <span className="font-semibold text-indigo-700 dark:text-teal-400">
-                          {fac.category}
-                        </span>
-                        <span>·</span>
-                        <span className="font-mono tabular-nums">{fac.distanceKm.toFixed(1)} km</span>
-                        {fac.emergency && (
-                          <>
-                            <span>·</span>
-                            <span className="text-rose-700 dark:text-rose-400 font-medium">
-                              Emergency Care
-                            </span>
-                          </>
-                        )}
-                      </div>
-                      <div className="mt-0.5 text-sm font-semibold text-slate-900 dark:text-white truncate">
-                        {fac.name}
-                      </div>
-                      <div className="mt-0.5 flex flex-wrap items-center gap-3 text-xs text-slate-500 dark:text-slate-400">
-                        <span className="inline-flex items-center gap-1">
-                          <MapPin className="w-3 h-3 shrink-0" />
-                          {fac.address}
-                        </span>
-                        {fac.phone && (
-                          <span className="inline-flex items-center gap-1 font-mono">
-                            <Phone className="w-3 h-3 shrink-0" />
-                            {fac.phone}
+                {filteredFacilities.map((fac) => {
+                  const safeOsmHref = safeExternalUrl(fac.osmUrl);
+                  return (
+                    <div
+                      key={fac.id}
+                      className="px-6 py-4 hover:bg-slate-50/70 dark:hover:bg-slate-800/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
+                          <span className="font-semibold text-indigo-700 dark:text-teal-400">
+                            {fac.category}
                           </span>
+                          <span>·</span>
+                          <span className="font-mono tabular-nums">{fac.distanceKm.toFixed(1)} km</span>
+                          {fac.emergency && (
+                            <>
+                              <span>·</span>
+                              <span className="text-rose-700 dark:text-rose-400 font-medium">
+                                Emergency Care
+                              </span>
+                            </>
+                          )}
+                        </div>
+                        <div className="mt-0.5 text-sm font-semibold text-slate-900 dark:text-white truncate">
+                          {fac.name}
+                        </div>
+                        <div className="mt-0.5 flex flex-wrap items-center gap-3 text-xs text-slate-600 dark:text-slate-400">
+                          <span className="inline-flex items-center gap-1">
+                            <MapPin className="w-3 h-3 shrink-0" aria-hidden="true" />
+                            {fac.address}
+                          </span>
+                          {fac.phone && (
+                            <span className="inline-flex items-center gap-1 font-mono">
+                              <Phone className="w-3 h-3 shrink-0" aria-hidden="true" />
+                              {fac.phone}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => handleSaveFacilityToKit(fac)}
+                          className="px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-md inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Bookmark className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Save</span>
+                        </button>
+                        {safeOsmHref && (
+                          <a
+                            href={safeOsmHref}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="px-2.5 py-1.5 text-xs font-medium text-indigo-800 dark:text-teal-300 bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800 rounded-md inline-flex items-center gap-1"
+                          >
+                            <span>Map</span>
+                            <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                          </a>
                         )}
                       </div>
                     </div>
-
-                    <div className="flex items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => handleSaveFacilityToKit(fac)}
-                        className="px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-md inline-flex items-center gap-1 cursor-pointer"
-                      >
-                        <Bookmark className="w-3.5 h-3.5" />
-                        <span>Save</span>
-                      </button>
-                      <a
-                        href={fac.osmUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="px-2.5 py-1.5 text-xs font-medium text-indigo-800 dark:text-teal-300 bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800 rounded-md inline-flex items-center gap-1"
-                      >
-                        <span>Map</span>
-                        <ExternalLink className="w-3 h-3" />
-                      </a>
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
@@ -696,7 +732,11 @@ export function CommunityView({
         {medTab === "grounded" && (
           <div className="p-6 space-y-4">
             <div className="flex flex-col sm:flex-row gap-2">
+              <label htmlFor="grounded-care-focus" className="sr-only">
+                Search query for local respiratory clinics, 24-hour pharmacies, or clean-air shelters
+              </label>
               <input
+                id="grounded-care-focus"
                 type="text"
                 value={searchFocus}
                 onChange={(e) => setSearchFocus(e.target.value)}
@@ -708,13 +748,13 @@ export function CommunityView({
                 disabled={searchingWeb || !airReport}
                 className="h-10 px-4 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60 whitespace-nowrap"
               >
-                <Globe className="w-3.5 h-3.5" />
+                <Globe className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>{searchingWeb ? "Searching..." : "Search Local Resources"}</span>
               </button>
             </div>
 
             {searchWebError && (
-              <div className="p-3.5 text-xs text-rose-800 dark:text-rose-200 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 rounded-lg">
+              <div role="alert" className="p-3.5 text-xs text-rose-800 dark:text-rose-200 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 rounded-lg">
                 {searchWebError}
               </div>
             )}
@@ -726,19 +766,23 @@ export function CommunityView({
                 </div>
                 {searchIntel.sources.length > 0 && (
                   <ul className="space-y-1 text-xs">
-                    {searchIntel.sources.map((src) => (
-                      <li key={src.uri}>
-                        <a
-                          href={src.uri}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1.5 text-indigo-700 dark:text-teal-400 hover:underline"
-                        >
-                          <ExternalLink className="w-3 h-3 shrink-0" />
-                          <span>{src.title}</span>
-                        </a>
-                      </li>
-                    ))}
+                    {searchIntel.sources.map((src) => {
+                      const safeHref = safeExternalUrl(src.uri);
+                      if (!safeHref) return null;
+                      return (
+                        <li key={safeHref}>
+                          <a
+                            href={safeHref}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 text-indigo-700 dark:text-teal-400 hover:underline"
+                          >
+                            <ExternalLink className="w-3 h-3 shrink-0" aria-hidden="true" />
+                            <span>{src.title}</span>
+                          </a>
+                        </li>
+                      );
+                    })}
                   </ul>
                 )}
               </div>
@@ -749,14 +793,22 @@ export function CommunityView({
         {medTab === "readiness" && (
           <div className="p-6 space-y-4">
             <form onSubmit={handleAddReadinessItem} className="flex flex-col sm:flex-row gap-2">
+              <label htmlFor="readiness-item-label" className="sr-only">
+                New readiness item description
+              </label>
               <input
+                id="readiness-item-label"
                 type="text"
                 value={newItemLabel}
                 onChange={(e) => setNewItemLabel(e.target.value)}
                 placeholder="Add medication, clinic contact, or supply..."
                 className="flex-1 h-10 px-3 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white"
               />
+              <label htmlFor="readiness-item-qty" className="sr-only">
+                Quantity or status
+              </label>
               <input
+                id="readiness-item-qty"
                 type="text"
                 value={newItemQty}
                 onChange={(e) => setNewItemQty(e.target.value)}
@@ -767,7 +819,7 @@ export function CommunityView({
                 type="submit"
                 className="h-10 px-4 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
               >
-                <Plus className="w-3.5 h-3.5" />
+                <Plus className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>Add Item</span>
               </button>
             </form>
@@ -780,6 +832,7 @@ export function CommunityView({
                 >
                   <button
                     type="button"
+                    aria-label={`Mark "${item.label}" as ${item.ready ? "not ready" : "ready"}`}
                     onClick={() =>
                       setReadiness((prev) =>
                         prev.map((r) => (r.id === item.id ? { ...r, ready: !r.ready } : r))
@@ -791,25 +844,26 @@ export function CommunityView({
                         : "bg-white dark:bg-slate-800 border-slate-300 dark:border-slate-600 text-transparent"
                     }`}
                   >
-                    <Check className="w-3.5 h-3.5" />
+                    <Check className="w-3.5 h-3.5" aria-hidden="true" />
                   </button>
                   <div className="flex-1 min-w-0">
-                    <div className="text-xs text-slate-500 dark:text-slate-400">
+                    <div className="text-xs text-slate-600 dark:text-slate-400">
                       {item.category} · <span className="font-mono">{item.quantityOrStatus}</span>
                     </div>
                     <div className="text-sm font-medium text-slate-900 dark:text-white">
                       {item.label}
                     </div>
                     {item.note && (
-                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">{item.note}</p>
+                      <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">{item.note}</p>
                     )}
                   </div>
                   <button
                     type="button"
+                    aria-label={`Remove ${item.label}`}
                     onClick={() => setReadiness((prev) => prev.filter((r) => r.id !== item.id))}
-                    className="p-1.5 text-slate-400 hover:text-rose-600 cursor-pointer"
+                    className="p-1.5 text-slate-500 dark:text-slate-400 hover:text-rose-600 cursor-pointer"
                   >
-                    <Trash2 className="w-4 h-4" />
+                    <Trash2 className="w-4 h-4" aria-hidden="true" />
                   </button>
                 </div>
               ))}
@@ -822,9 +876,9 @@ export function CommunityView({
             <div className="p-4 bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div className="flex items-start gap-3">
                 {notifSettings.pushEnabled ? (
-                  <Bell className="w-5 h-5 text-indigo-600 dark:text-teal-400 mt-0.5 shrink-0" />
+                  <Bell className="w-5 h-5 text-indigo-600 dark:text-teal-400 mt-0.5 shrink-0" aria-hidden="true" />
                 ) : (
-                  <BellOff className="w-5 h-5 text-slate-400 mt-0.5 shrink-0" />
+                  <BellOff className="w-5 h-5 text-slate-500 dark:text-slate-400 mt-0.5 shrink-0" aria-hidden="true" />
                 )}
                 <div>
                   <div className="text-sm font-semibold text-slate-900 dark:text-white">
@@ -848,6 +902,7 @@ export function CommunityView({
                 <button
                   type="button"
                   role="switch"
+                  aria-label="Enable AQI threshold push notifications"
                   aria-checked={notifSettings.pushEnabled}
                   onClick={onToggleMasterPush}
                   className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors ${
@@ -876,11 +931,12 @@ export function CommunityView({
                     <div className="text-sm font-semibold text-slate-900 dark:text-white font-mono tabular-nums">
                       AQI ≥ {t.threshold} · <span className="font-sans">{t.label}</span>
                     </div>
-                    <p className="text-xs text-slate-500 dark:text-slate-400">{t.description}</p>
+                    <p className="text-xs text-slate-600 dark:text-slate-400">{t.description}</p>
                   </div>
                   <button
                     type="button"
                     role="switch"
+                    aria-label={`Toggle AQI ${t.threshold} (${t.label}) alert`}
                     aria-checked={t.enabled}
                     onClick={() =>
                       onChangeNotifSettings((prev) => ({
@@ -902,15 +958,120 @@ export function CommunityView({
                   </button>
                 </div>
               ))}
+
+              {/* Custom AQI Threshold */}
+              <div className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="space-y-1">
+                  <label htmlFor="custom-aqi-threshold-input" className="text-sm font-semibold text-slate-900 dark:text-white block">
+                    Custom AQI trigger threshold (10–500)
+                  </label>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      id="custom-aqi-threshold-input"
+                      type="number"
+                      min={10}
+                      max={500}
+                      value={customThresholdInput}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        setCustomThresholdInput(raw);
+                        const check = validateCustomThreshold(raw);
+                        if (!check.valid) {
+                          setCustomThresholdError(check.error ?? "Invalid threshold.");
+                        } else {
+                          setCustomThresholdError(null);
+                          onChangeNotifSettings((prev) => ({ ...prev, customThreshold: check.value }));
+                        }
+                      }}
+                      className="w-24 h-8 px-2.5 font-mono text-xs bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-md text-slate-900 dark:text-white tabular-nums"
+                    />
+                    {customThresholdError && (
+                      <span role="alert" className="text-xs font-medium text-rose-700 dark:text-rose-300">
+                        {customThresholdError}
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-label="Enable custom AQI alert threshold"
+                  aria-checked={notifSettings.customEnabled}
+                  onClick={() =>
+                    onChangeNotifSettings((prev) => ({ ...prev, customEnabled: !prev.customEnabled }))
+                  }
+                  className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors ${
+                    notifSettings.customEnabled ? "bg-indigo-600" : "bg-slate-300 dark:bg-slate-700"
+                  }`}
+                >
+                  <span
+                    className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white transition ${
+                      notifSettings.customEnabled ? "translate-x-5" : "translate-x-0"
+                    }`}
+                  />
+                </button>
+              </div>
+
+              {/* Quiet Hours */}
+              <div className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="space-y-1.5">
+                  <div className="text-sm font-semibold text-slate-900 dark:text-white">
+                    Quiet hours suppression
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
+                    <label htmlFor="quiet-hours-start">From</label>
+                    <input
+                      id="quiet-hours-start"
+                      type="time"
+                      value={notifSettings.quietStart}
+                      onChange={(e) =>
+                        onChangeNotifSettings((prev) => ({ ...prev, quietStart: e.target.value }))
+                      }
+                      className="h-8 px-2 font-mono bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-md text-slate-900 dark:text-white"
+                    />
+                    <label htmlFor="quiet-hours-end">to</label>
+                    <input
+                      id="quiet-hours-end"
+                      type="time"
+                      value={notifSettings.quietEnd}
+                      onChange={(e) =>
+                        onChangeNotifSettings((prev) => ({ ...prev, quietEnd: e.target.value }))
+                      }
+                      className="h-8 px-2 font-mono bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-md text-slate-900 dark:text-white"
+                    />
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-label="Enable quiet hours alert suppression"
+                  aria-checked={notifSettings.quietHoursEnabled}
+                  onClick={() =>
+                    onChangeNotifSettings((prev) => ({
+                      ...prev,
+                      quietHoursEnabled: !prev.quietHoursEnabled,
+                    }))
+                  }
+                  className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors ${
+                    notifSettings.quietHoursEnabled ? "bg-indigo-600" : "bg-slate-300 dark:bg-slate-700"
+                  }`}
+                >
+                  <span
+                    className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white transition ${
+                      notifSettings.quietHoursEnabled ? "translate-x-5" : "translate-x-0"
+                    }`}
+                  />
+                </button>
+              </div>
             </div>
 
             <div className="flex justify-end">
               <button
                 type="button"
                 onClick={() => onChangeNotifSettings(DEFAULT_NOTIFICATION_SETTINGS)}
-                className="text-xs text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-white inline-flex items-center gap-1 cursor-pointer"
+                className="text-xs text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white inline-flex items-center gap-1 cursor-pointer"
               >
-                <RotateCcw className="w-3.5 h-3.5" />
+                <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>Reset defaults</span>
               </button>
             </div>

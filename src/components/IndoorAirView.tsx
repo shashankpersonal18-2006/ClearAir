@@ -15,6 +15,7 @@ import type {
 } from "../types/air";
 import { getLanguageName } from "../i18n/translations";
 import { estimateIndoorLevels } from "../utils/airCalculations";
+import { parseFiniteNumber, safeReadJsonResponse, sanitizePlainText } from "../utils/security";
 import { SafeImage } from "./SafeImage";
 
 interface IndoorAirViewProps {
@@ -131,8 +132,19 @@ export function IndoorAirView({
   const maxBar = Math.max(25, levels.outdoors);
 
   // Purifier CADR Calculator state
-  const [areaM2, setAreaM2] = useState(24);
-  const [heightM, setHeightM] = useState(2.7);
+  const [areaInput, setAreaInput] = useState("24");
+  const [heightInput, setHeightInput] = useState("2.7");
+  const validArea = parseFiniteNumber(areaInput, 4, 300);
+  const validHeight = parseFiniteNumber(heightInput, 1.8, 8);
+  const areaM2 = validArea ?? 24;
+  const heightM = validHeight ?? 2.7;
+  const purifierInputError =
+    validArea === null
+      ? "Enter room area between 4 and 300 m²."
+      : validHeight === null
+      ? "Enter ceiling height between 1.8 and 8.0 m."
+      : null;
+
   const volumeM3 = Math.round(areaM2 * heightM * 10) / 10;
   const targetCadr4Ach = Math.round(volumeM3 * 4);
   const targetCadr5Ach = Math.round(volumeM3 * 5);
@@ -151,8 +163,20 @@ export function IndoorAirView({
     if (!file) return;
     setPhotoError(null);
     setPhotoResult(null);
+    if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
+      setPhotoError("Please select a JPEG, PNG, or WebP image file.");
+      return;
+    }
+    if (file.size > 12 * 1024 * 1024) {
+      setPhotoError("Selected image exceeds 12 MB. Please choose a smaller photo.");
+      return;
+    }
     try {
       const compressed = await compressImageFileToBase64(file);
+      if (!compressed.base64) {
+        setPhotoError("Could not encode photo.");
+        return;
+      }
       setPhotoPreview(compressed.previewUrl);
       setPhotoBase64(compressed.base64);
       setPhotoMime(compressed.mimeType);
@@ -172,16 +196,16 @@ export function IndoorAirView({
         body: JSON.stringify({
           imageBase64: photoBase64,
           mimeType: photoMime,
-          question: photoQuestion.trim(),
+          question: sanitizePlainText(photoQuestion, 500),
           airReport,
           language: getLanguageName(language),
         }),
       });
-      const data = (await resp.json()) as PhotoCheckResult & { error?: string };
-      if (!resp.ok) {
-        setPhotoError(data.error ?? "Photo check failed.");
+      const parsed = await safeReadJsonResponse<PhotoCheckResult>(resp);
+      if (!parsed.ok || !parsed.data || !parsed.data.summary?.trim()) {
+        setPhotoError(parsed.error ?? "Photo check returned an empty response. Please try again.");
       } else {
-        setPhotoResult(data);
+        setPhotoResult(parsed.data);
         onMarkSmogLensUsed();
       }
     } catch {
@@ -271,11 +295,11 @@ export function IndoorAirView({
                 <input
                   id="room-area-input"
                   type="number"
-                  min={5}
-                  max={250}
+                  min={4}
+                  max={300}
                   step={1}
-                  value={areaM2}
-                  onChange={(e) => setAreaM2(Math.max(4, Math.min(300, Number(e.target.value) || 10)))}
+                  value={areaInput}
+                  onChange={(e) => setAreaInput(e.target.value)}
                   className="w-full h-10 px-3 font-mono text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white tabular-nums focus:outline-none focus:border-indigo-600"
                 />
               </div>
@@ -289,15 +313,20 @@ export function IndoorAirView({
                 <input
                   id="ceiling-height-input"
                   type="number"
-                  min={2}
-                  max={6}
+                  min={1.8}
+                  max={8}
                   step={0.1}
-                  value={heightM}
-                  onChange={(e) => setHeightM(Math.max(1.8, Math.min(8, Number(e.target.value) || 2.5)))}
+                  value={heightInput}
+                  onChange={(e) => setHeightInput(e.target.value)}
                   className="w-full h-10 px-3 font-mono text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white tabular-nums focus:outline-none focus:border-indigo-600"
                 />
               </div>
             </div>
+            {purifierInputError && (
+              <div role="alert" className="text-xs font-medium text-rose-700 dark:text-rose-300">
+                {purifierInputError}
+              </div>
+            )}
 
             <div className="grid grid-cols-2 gap-3 pt-1">
               <div className="p-3.5 rounded-lg bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700">
@@ -349,10 +378,15 @@ export function IndoorAirView({
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           <div className="lg:col-span-5 space-y-3">
-            <label className="block border-2 border-dashed border-slate-300 dark:border-slate-700 hover:border-indigo-500 dark:hover:border-teal-400 rounded-xl p-5 text-center cursor-pointer transition-colors bg-slate-50 dark:bg-slate-800/50">
+            <label
+              htmlFor="smog-lens-file"
+              className="block border-2 border-dashed border-slate-300 dark:border-slate-700 hover:border-indigo-500 dark:hover:border-teal-400 rounded-xl p-5 text-center cursor-pointer transition-colors bg-slate-50 dark:bg-slate-800/50"
+            >
               <input
+                id="smog-lens-file"
                 type="file"
                 accept="image/jpeg,image/png,image/webp"
+                aria-label="Upload photo for Smog Lens air quality inspection"
                 onChange={handleFileChange}
                 className="sr-only"
               />
@@ -365,24 +399,30 @@ export function IndoorAirView({
                 />
               ) : (
                 <div className="py-4 space-y-2">
-                  <Upload className="w-7 h-7 mx-auto text-slate-400" aria-hidden="true" />
+                  <Upload className="w-7 h-7 mx-auto text-slate-500 dark:text-slate-400" aria-hidden="true" />
                   <div className="text-xs font-medium text-slate-700 dark:text-slate-200">
                     Click to choose a JPEG, PNG, or WebP photo
                   </div>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  <div className="text-[11px] text-slate-600 dark:text-slate-400">
                     Automatically resized in your browser before analysis
                   </div>
                 </div>
               )}
             </label>
 
-            <input
-              type="text"
-              value={photoQuestion}
-              onChange={(e) => setPhotoQuestion(e.target.value)}
-              placeholder="Optional question (e.g., Is this purifier too close to the wall?)"
-              className="w-full h-10 px-3 text-xs sm:text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:border-indigo-600"
-            />
+            <div>
+              <label htmlFor="smog-lens-question" className="sr-only">
+                Optional question about the uploaded photo
+              </label>
+              <input
+                id="smog-lens-question"
+                type="text"
+                value={photoQuestion}
+                onChange={(e) => setPhotoQuestion(e.target.value)}
+                placeholder="Optional question (e.g., Is this purifier too close to the wall?)"
+                className="w-full h-10 px-3 text-xs sm:text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:border-indigo-600"
+              />
+            </div>
 
             <button
               type="button"

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Check, Plus, RefreshCw, Sparkles, Trash2 } from "lucide-react";
 import type { AirQualityReport, PlanChecklistItem, TailoredPlan } from "../types/air";
+import { sanitizePlainText } from "../utils/security";
 import { SafeImage } from "./SafeImage";
 
 interface MyPlanViewProps {
@@ -37,6 +38,7 @@ export function MyPlanView({
   const [newTitle, setNewTitle] = useState("");
   const [newCategory, setNewCategory] = useState<PlanChecklistItem["category"]>("Daily routine");
   const [newReason, setNewReason] = useState("");
+  const [formError, setFormError] = useState<string | null>(null);
 
   const completedCount = checklist.filter((item) => item.completed).length;
   const pct = checklist.length > 0 ? Math.round((completedCount / checklist.length) * 100) : 0;
@@ -45,12 +47,17 @@ export function MyPlanView({
 
   const handleAdd = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newTitle.trim()) return;
+    const cleanedTitle = sanitizePlainText(newTitle, 180);
+    if (cleanedTitle.length < 3) {
+      setFormError("Please enter an action title (at least 3 characters).");
+      return;
+    }
+    setFormError(null);
     onAddCustomItem({
-      title: newTitle.trim(),
+      title: cleanedTitle,
       category: newCategory,
       whyItWorks:
-        newReason.trim() ||
+        sanitizePlainText(newReason, 280) ||
         "Reduces household particulate inhalation or winter neighborhood combustion emissions.",
       costEffort: "Custom action",
     });
@@ -222,29 +229,47 @@ export function MyPlanView({
           Add a custom household or school action
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
-          <input
-            type="text"
-            value={newTitle}
-            onChange={(e) => setNewTitle(e.target.value)}
-            placeholder="e.g., Run classroom Corsi-Rosenthal fan from 8am–3pm"
-            className="sm:col-span-5 h-10 px-3 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:border-indigo-600"
-          />
-          <select
-            value={newCategory}
-            onChange={(e) => setNewCategory(e.target.value as PlanChecklistItem["category"])}
-            className="sm:col-span-3 h-10 px-3 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:border-indigo-600"
-          >
-            <option value="Daily routine">Daily routine</option>
-            <option value="Indoor air">Indoor air</option>
-            <option value="Sustainable">Sustainable</option>
-          </select>
-          <input
-            type="text"
-            value={newReason}
-            onChange={(e) => setNewReason(e.target.value)}
-            placeholder="Why it helps (optional)"
-            className="sm:col-span-2 h-10 px-3 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:border-indigo-600"
-          />
+          <div className="sm:col-span-5">
+            <label htmlFor="custom-plan-title" className="sr-only">
+              Custom action title
+            </label>
+            <input
+              id="custom-plan-title"
+              type="text"
+              value={newTitle}
+              onChange={(e) => setNewTitle(e.target.value)}
+              placeholder="e.g., Run classroom Corsi-Rosenthal fan from 8am–3pm"
+              className="w-full h-10 px-3 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:border-indigo-600"
+            />
+          </div>
+          <div className="sm:col-span-3">
+            <label htmlFor="custom-plan-category" className="sr-only">
+              Action category
+            </label>
+            <select
+              id="custom-plan-category"
+              value={newCategory}
+              onChange={(e) => setNewCategory(e.target.value as PlanChecklistItem["category"])}
+              className="w-full h-10 px-3 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:border-indigo-600"
+            >
+              <option value="Daily routine">Daily routine</option>
+              <option value="Indoor air">Indoor air</option>
+              <option value="Sustainable">Sustainable</option>
+            </select>
+          </div>
+          <div className="sm:col-span-2">
+            <label htmlFor="custom-plan-reason" className="sr-only">
+              Why it helps (optional)
+            </label>
+            <input
+              id="custom-plan-reason"
+              type="text"
+              value={newReason}
+              onChange={(e) => setNewReason(e.target.value)}
+              placeholder="Why it helps (optional)"
+              className="w-full h-10 px-3 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:border-indigo-600"
+            />
+          </div>
           <button
             type="submit"
             className="sm:col-span-2 h-10 px-4 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
@@ -253,6 +278,11 @@ export function MyPlanView({
             <span>Add</span>
           </button>
         </div>
+        {formError && (
+          <p role="alert" className="text-xs font-medium text-rose-700 dark:text-rose-300">
+            {formError}
+          </p>
+        )}
       </form>
 
       {/* AI Sustainable Alternatives & Direct Impact */}

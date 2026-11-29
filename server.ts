@@ -1237,8 +1237,14 @@ Generate a realistic, scientifically accurate, location-aware daily plan. Clearl
             },
           });
 
-          const rawText = (response.text ?? "{}").trim();
+          const rawText = (response.text ?? "").trim();
+          if (!rawText) {
+            throw new Error("AI model returned an empty response. Please try again.");
+          }
           const parsed = JSON.parse(rawText) as Record<string, unknown>;
+          if (!parsed || typeof parsed.summary !== "string" || !parsed.summary.trim()) {
+            throw new Error("AI model returned an incomplete daily routine. Please try again.");
+          }
           const payload = {
             generatedAt: new Date().toISOString(),
             ...parsed,
@@ -1341,7 +1347,10 @@ Respond naturally in ${language}.`;
         }
       }
 
-      const replyText = response.text ?? "No response generated.";
+      const replyText = (response.text ?? "").trim();
+      if (!replyText) {
+        throw new Error("AI model returned an empty response. Please try again.");
+      }
       res.json({
         reply: searchFallbackUsed
           ? `${replyText}\n\n(Answered using live Open-Meteo telemetry while web search quota resets.)`
@@ -1411,7 +1420,14 @@ Write summary, findings, recommendedFixes, and estimatedImpact in ${language}.`;
         },
       });
 
-      const parsed = JSON.parse((response.text ?? "{}").trim()) as Record<string, unknown>;
+      const rawText = (response.text ?? "").trim();
+      if (!rawText) {
+        throw new Error("AI model returned an empty photo analysis. Please try again.");
+      }
+      const parsed = JSON.parse(rawText) as Record<string, unknown>;
+      if (!parsed || typeof parsed.summary !== "string" || !parsed.summary.trim()) {
+        throw new Error("AI model returned an incomplete photo analysis. Please try again.");
+      }
       res.json(parsed);
     } catch (err) {
       const formatted = formatGeminiError(err);
@@ -1471,7 +1487,14 @@ Keep the tone collaborative, concise (under 250 words), grounded in public healt
         },
       });
 
-      const parsed = JSON.parse((response.text ?? "{}").trim()) as Record<string, unknown>;
+      const rawText = (response.text ?? "").trim();
+      if (!rawText) {
+        throw new Error("AI model returned an empty letter draft. Please try again.");
+      }
+      const parsed = JSON.parse(rawText) as Record<string, unknown>;
+      if (!parsed || typeof parsed.body !== "string" || !parsed.body.trim()) {
+        throw new Error("AI model returned an incomplete letter draft. Please try again.");
+      }
       res.json(parsed);
     } catch (err) {
       const formatted = formatGeminiError(err);

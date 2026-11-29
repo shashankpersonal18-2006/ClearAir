@@ -7,7 +7,13 @@ export type NavSection =
   | "coach"
   | "method";
 
-export type SmogPresetId = "live" | "pm20" | "pm60" | "pm150" | "pm320";
+export type SmogPresetId = "live" | "pm20" | "pm60" | "pm150" | "pm320" | "custom";
+
+export interface ManualPollutantInput {
+  aqi: number;
+  pm25: number;
+  pm10: number;
+}
 
 export interface GeoLocation {
   id: string;

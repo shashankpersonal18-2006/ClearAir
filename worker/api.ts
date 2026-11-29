@@ -1286,7 +1286,11 @@ Return a valid JSON object with exact keys:
           const runViaWorkersAi = async () => {
             if (!env.AI) throw new Error("Workers AI binding unavailable.");
             const raw = await runWorkersAiText(env.AI, sysInstruction, workersAiJsonPrompt, true);
-            return extractJsonObject(raw);
+            const obj = extractJsonObject(raw);
+            if (!obj || typeof obj.summary !== "string" || !obj.summary.trim()) {
+              throw new Error("Workers AI returned an incomplete daily routine. Please try again.");
+            }
+            return obj;
           };
 
           if (hasGemini) {
@@ -1383,7 +1387,14 @@ Return a valid JSON object with exact keys:
                   ],
                 },
               });
-              parsed = JSON.parse((response.text ?? "{}").trim()) as Record<string, unknown>;
+              const rawText = (response.text ?? "").trim();
+              if (!rawText) {
+                throw new Error("AI model returned an empty response. Please try again.");
+              }
+              parsed = JSON.parse(rawText) as Record<string, unknown>;
+              if (!parsed || typeof parsed.summary !== "string" || !parsed.summary.trim()) {
+                throw new Error("AI model returned an incomplete daily routine. Please try again.");
+              }
             } catch (err) {
               if (env.AI && isTransientCapacityError(err)) {
                 parsed = await runViaWorkersAi();
@@ -1519,7 +1530,10 @@ Respond naturally in ${language}.`;
           }
         }
 
-        const replyText = response.text ?? "No response generated.";
+        const replyText = (response.text ?? "").trim();
+        if (!replyText) {
+          throw new Error("AI model returned an empty response. Please try again.");
+        }
         return jsonResponse({
           reply: searchFallbackUsed
             ? `${replyText}\n\n(Answered using live Open-Meteo telemetry while web search quota resets.)`
@@ -1591,7 +1605,11 @@ Return ONLY valid JSON:
           imageBase64,
           mimeType
         );
-        return extractJsonObject(raw);
+        const obj = extractJsonObject(raw);
+        if (!obj || typeof obj.summary !== "string" || !obj.summary.trim()) {
+          throw new Error("Workers AI returned an incomplete photo analysis. Please try again.");
+        }
+        return obj;
       };
 
       if (hasGemini) {
@@ -1622,7 +1640,14 @@ Return ONLY valid JSON:
             },
           });
 
-          const parsed = JSON.parse((response.text ?? "{}").trim()) as Record<string, unknown>;
+          const rawText = (response.text ?? "").trim();
+          if (!rawText) {
+            throw new Error("AI model returned an empty photo analysis. Please try again.");
+          }
+          const parsed = JSON.parse(rawText) as Record<string, unknown>;
+          if (!parsed || typeof parsed.summary !== "string" || !parsed.summary.trim()) {
+            throw new Error("AI model returned an incomplete photo analysis. Please try again.");
+          }
           return jsonResponse(parsed);
         } catch (err) {
           if (env.AI && isTransientCapacityError(err)) {
@@ -1693,7 +1718,11 @@ Keep the tone collaborative, concise (under 250 words), grounded in public healt
       const runLetterViaWorkersAi = async () => {
         if (!env.AI) throw new Error("Workers AI binding unavailable.");
         const raw = await runWorkersAiText(env.AI, sysInstruction, letterJsonPrompt, true);
-        return extractJsonObject(raw);
+        const obj = extractJsonObject(raw);
+        if (!obj || typeof obj.body !== "string" || !obj.body.trim()) {
+          throw new Error("Workers AI returned an incomplete letter draft. Please try again.");
+        }
+        return obj;
       };
 
       if (hasGemini) {
@@ -1713,7 +1742,14 @@ Keep the tone collaborative, concise (under 250 words), grounded in public healt
             },
           });
 
-          const parsed = JSON.parse((response.text ?? "{}").trim()) as Record<string, unknown>;
+          const rawText = (response.text ?? "").trim();
+          if (!rawText) {
+            throw new Error("AI model returned an empty letter draft. Please try again.");
+          }
+          const parsed = JSON.parse(rawText) as Record<string, unknown>;
+          if (!parsed || typeof parsed.body !== "string" || !parsed.body.trim()) {
+            throw new Error("AI model returned an incomplete letter draft. Please try again.");
+          }
           return jsonResponse(parsed);
         } catch (err) {
           if (env.AI && isTransientCapacityError(err)) {

@@ -6,6 +6,7 @@ import type {
   HouseholdProfile,
 } from "../types/air";
 import { getLanguageName } from "../i18n/translations";
+import { safeExternalUrl, safeReadJsonResponse, sanitizePlainText } from "../utils/security";
 
 interface AskCoachViewProps {
   airReport: AirQualityReport | null;
@@ -29,8 +30,11 @@ export function AskCoachView({ airReport, profile, language }: AskCoachViewProps
   const [useSearchGrounding, setUseSearchGrounding] = useState(false);
 
   const sendMessage = async (promptText?: string) => {
-    const text = (promptText ?? input).trim();
-    if (!text || loading) return;
+    const text = sanitizePlainText(promptText ?? input, 1500);
+    if (!text || loading) {
+      if (!promptText && !text) setError("Please enter a question for ClearAir.");
+      return;
+    }
 
     const userMsg: AssistantChatMessage = {
       id: `u-${Date.now()}`,
@@ -57,21 +61,21 @@ export function AskCoachView({ airReport, profile, language }: AskCoachViewProps
           history: nextHistory.map((m) => ({ role: m.role, text: m.text })),
         }),
       });
-      const data = (await resp.json()) as {
+      const parsed = await safeReadJsonResponse<{
         reply?: string;
         sources?: AssistantChatMessage["sources"];
-        error?: string;
-      };
-      if (!resp.ok) {
-        setError(data.error ?? "Could not reach ClearAir.");
+      }>(resp);
+      const reply = parsed.data?.reply?.trim() ?? "";
+      if (!parsed.ok || !reply) {
+        setError(parsed.error ?? "ClearAir returned an empty response. Please try again.");
       } else {
         setMessages((prev) => [
           ...prev,
           {
             id: `a-${Date.now()}`,
             role: "assistant",
-            text: data.reply ?? "",
-            sources: data.sources,
+            text: reply,
+            sources: parsed.data?.sources,
             timestamp: new Date().toISOString(),
           },
         ]);
@@ -147,18 +151,22 @@ export function AskCoachView({ airReport, profile, language }: AskCoachViewProps
                 <div className="whitespace-pre-wrap">{msg.text}</div>
                 {msg.sources && msg.sources.length > 0 && (
                   <div className="mt-2 pt-2 border-t border-slate-200 dark:border-slate-700 space-y-1">
-                    {msg.sources.map((src) => (
-                      <a
-                        key={src.uri}
-                        href={src.uri}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="flex items-center gap-1 text-[11px] text-indigo-700 dark:text-teal-400 hover:underline"
-                      >
-                        <ExternalLink className="w-3 h-3 shrink-0" />
-                        <span className="truncate">{src.title}</span>
-                      </a>
-                    ))}
+                    {msg.sources.map((src) => {
+                      const safeHref = safeExternalUrl(src.uri);
+                      if (!safeHref) return null;
+                      return (
+                        <a
+                          key={safeHref}
+                          href={safeHref}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="flex items-center gap-1 text-[11px] text-indigo-700 dark:text-teal-400 hover:underline"
+                        >
+                          <ExternalLink className="w-3 h-3 shrink-0" aria-hidden="true" />
+                          <span className="truncate">{src.title}</span>
+                        </a>
+                      );
+                    })}
                   </div>
                 )}
               </div>

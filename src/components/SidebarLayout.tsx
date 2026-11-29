@@ -25,11 +25,13 @@ import type {
   AirQualityReport,
   GeoLocation,
   HouseholdProfile,
+  ManualPollutantInput,
   NavSection,
   SmogPresetId,
 } from "../types/air";
 import { SUPPORTED_LANGUAGES, getUiStrings } from "../i18n/translations";
-import { SMOG_PRESETS } from "../utils/airCalculations";
+import { SMOG_PRESETS, pm10ToUsAqi, pm25ToUsAqi, usAqiToPm25 } from "../utils/airCalculations";
+import { parseFiniteNumber, safeReadJsonResponse } from "../utils/security";
 
 interface SidebarLayoutProps {
   activeSection: NavSection;
@@ -40,6 +42,8 @@ interface SidebarLayoutProps {
   onToggleTheme: () => void;
   smogPreset: SmogPresetId;
   onChangeSmogPreset: (preset: SmogPresetId) => void;
+  manualPollutants: ManualPollutantInput;
+  onChangeManualPollutants: (next: ManualPollutantInput) => void;
   airReport: AirQualityReport | null;
   activeLocation: GeoLocation;
   onSelectLocation: (loc: GeoLocation) => void;
@@ -71,6 +75,8 @@ export function SidebarLayout({
   onToggleTheme,
   smogPreset,
   onChangeSmogPreset,
+  manualPollutants,
+  onChangeManualPollutants,
   airReport,
   activeLocation,
   onSelectLocation,
@@ -91,8 +97,49 @@ export function SidebarLayout({
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<GeoLocation[]>([]);
   const [searching, setSearching] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const searchBoxRef = useRef<HTMLDivElement>(null);
+
+  // Manual AQI / PM2.5 / PM10 draft form state
+  const [aqiDraft, setAqiDraft] = useState(String(manualPollutants.aqi));
+  const [pm25Draft, setPm25Draft] = useState(String(manualPollutants.pm25));
+  const [pm10Draft, setPm10Draft] = useState(String(manualPollutants.pm10));
+  const [manualError, setManualError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setAqiDraft(String(manualPollutants.aqi));
+    setPm25Draft(String(manualPollutants.pm25));
+    setPm10Draft(String(manualPollutants.pm10));
+  }, [manualPollutants]);
+
+  const handleApplyManualPollutants = (e: React.FormEvent) => {
+    e.preventDefault();
+    const parsedAqi = parseFiniteNumber(aqiDraft, 0, 500);
+    const parsedPm25 = parseFiniteNumber(pm25Draft, 0, 1000);
+    const parsedPm10 = parseFiniteNumber(pm10Draft, 0, 1500);
+
+    if (parsedAqi === null) {
+      setManualError("US AQI must be a number between 0 and 500.");
+      return;
+    }
+    if (parsedPm25 === null) {
+      setManualError("PM2.5 must be between 0 and 1000 µg/m³.");
+      return;
+    }
+    if (parsedPm10 === null) {
+      setManualError("PM10 must be between 0 and 1500 µg/m³.");
+      return;
+    }
+
+    setManualError(null);
+    onChangeManualPollutants({
+      aqi: Math.round(parsedAqi),
+      pm25: Math.round(parsedPm25 * 10) / 10,
+      pm10: Math.round(parsedPm10 * 10) / 10,
+    });
+    onChangeSmogPreset("custom");
+  };
 
   useEffect(() => {
     const handleOutside = (e: MouseEvent) => {
@@ -108,17 +155,26 @@ export function SidebarLayout({
     const q = query.trim();
     if (q.length < 2) {
       setResults([]);
+      setSearchError(null);
       return;
     }
     const timer = window.setTimeout(async () => {
       setSearching(true);
+      setSearchError(null);
       try {
         const resp = await fetch(`/api/location/search?q=${encodeURIComponent(q)}`);
-        const data = (await resp.json()) as { locations?: GeoLocation[] };
-        setResults(data.locations ?? []);
+        const parsed = await safeReadJsonResponse<{ locations?: GeoLocation[] }>(resp);
+        if (!parsed.ok) {
+          setResults([]);
+          setSearchError(parsed.error ?? "Location search unavailable.");
+        } else {
+          setResults(parsed.data?.locations ?? []);
+        }
         setDropdownOpen(true);
       } catch {
         setResults([]);
+        setSearchError("Network error searching cities.");
+        setDropdownOpen(true);
       } finally {
         setSearching(false);
       }
@@ -213,7 +269,7 @@ export function SidebarLayout({
               {item.badge && (
                 <span
                   className={`text-[11px] font-mono tabular-nums ${
-                    active ? "text-indigo-100" : "text-indigo-400"
+                    active ? "text-indigo-100" : "text-indigo-200"
                   }`}
                 >
                   {item.badge}
@@ -333,26 +389,31 @@ export function SidebarLayout({
 
                 <div ref={searchBoxRef} className="relative flex-1 max-w-md">
                   <Search
-                    className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                    className="w-4 h-4 text-slate-500 dark:text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
                     aria-hidden="true"
                   />
                   <input
+                    id="topbar-city-search"
                     type="text"
                     value={query}
                     onChange={(e) => setQuery(e.target.value)}
                     onFocus={() => {
-                      if (results.length > 0) setDropdownOpen(true);
+                      if (results.length > 0 || searchError) setDropdownOpen(true);
                     }}
                     placeholder={ui.topBar.cityPlaceholder}
                     aria-label="Search city for air quality"
-                    className="w-full h-9 pl-9 pr-3 text-xs sm:text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-indigo-600 dark:focus:border-teal-400"
+                    className="w-full h-9 pl-9 pr-3 text-xs sm:text-sm bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 placeholder:text-slate-500 dark:placeholder:text-slate-400 focus:outline-none focus:border-indigo-600 dark:focus:border-teal-400"
                   />
 
-                  {dropdownOpen && (results.length > 0 || searching) && (
+                  {dropdownOpen && (results.length > 0 || searching || searchError) && (
                     <div className="absolute left-0 right-0 mt-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg shadow-lg z-40 max-h-64 overflow-y-auto">
                       {searching ? (
-                        <div className="px-4 py-3 text-xs text-slate-500 dark:text-slate-400">
+                        <div className="px-4 py-3 text-xs text-slate-600 dark:text-slate-300">
                           Searching cities...
+                        </div>
+                      ) : searchError ? (
+                        <div className="px-4 py-3 text-xs text-rose-700 dark:text-rose-300">
+                          {searchError}
                         </div>
                       ) : (
                         results.map((loc) => (
@@ -370,11 +431,11 @@ export function SidebarLayout({
                               <div className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
                                 {loc.name}
                               </div>
-                              <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                              <div className="text-xs text-slate-600 dark:text-slate-400 truncate">
                                 {[loc.admin1, loc.country].filter(Boolean).join(", ")}
                               </div>
                             </div>
-                            <span className="text-[11px] font-mono text-slate-400 dark:text-slate-500 shrink-0 tabular-nums">
+                            <span className="text-[11px] font-mono text-slate-600 dark:text-slate-400 shrink-0 tabular-nums">
                               {loc.latitude.toFixed(1)}, {loc.longitude.toFixed(1)}
                             </span>
                           </button>
@@ -466,7 +527,7 @@ export function SidebarLayout({
               </div>
 
               <div className="flex items-center gap-1.5 overflow-x-auto text-xs">
-                <span className="text-slate-500 dark:text-slate-400 hidden sm:inline">Cities:</span>
+                <span className="text-slate-600 dark:text-slate-400 hidden sm:inline">Cities:</span>
                 {PRESET_CITIES.map((city) => {
                   const selected = activeLocation.name.toLowerCase() === city.name.toLowerCase();
                   return (
@@ -477,7 +538,7 @@ export function SidebarLayout({
                       className={`px-2.5 py-1 rounded-md border text-xs whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                         selected
                           ? "bg-indigo-50 dark:bg-indigo-950/70 border-indigo-300 dark:border-indigo-700 text-indigo-800 dark:text-indigo-200 font-medium"
-                          : "bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
+                          : "bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
                       }`}
                     >
                       {city.name}
@@ -486,6 +547,108 @@ export function SidebarLayout({
                 })}
               </div>
             </div>
+
+            {/* Row 3 (Expanded when Custom selected): Manual AQI / PM2.5 / PM10 sensor input */}
+            {smogPreset === "custom" && (
+              <form
+                onSubmit={handleApplyManualPollutants}
+                className="pt-2 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-end gap-2.5 text-xs"
+              >
+                <div>
+                  <label
+                    htmlFor="manual-aqi-input"
+                    className="block font-medium text-slate-700 dark:text-slate-300 mb-1"
+                  >
+                    US AQI (0–500)
+                  </label>
+                  <input
+                    id="manual-aqi-input"
+                    type="number"
+                    min={0}
+                    max={500}
+                    step={1}
+                    value={aqiDraft}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setAqiDraft(val);
+                      const num = parseFiniteNumber(val, 0, 500);
+                      if (num !== null) {
+                        const syncedPm = usAqiToPm25(num);
+                        setPm25Draft(String(syncedPm));
+                      }
+                    }}
+                    className="w-24 h-8 px-2.5 font-mono bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-md text-slate-900 dark:text-white tabular-nums"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="manual-pm25-input"
+                    className="block font-medium text-slate-700 dark:text-slate-300 mb-1"
+                  >
+                    PM2.5 (µg/m³)
+                  </label>
+                  <input
+                    id="manual-pm25-input"
+                    type="number"
+                    min={0}
+                    max={1000}
+                    step={0.1}
+                    value={pm25Draft}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setPm25Draft(val);
+                      const num = parseFiniteNumber(val, 0, 1000);
+                      if (num !== null) {
+                        const pm10Num = parseFiniteNumber(pm10Draft, 0, 1500) ?? 0;
+                        setAqiDraft(String(Math.max(pm25ToUsAqi(num), pm10ToUsAqi(pm10Num))));
+                      }
+                    }}
+                    className="w-28 h-8 px-2.5 font-mono bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-md text-slate-900 dark:text-white tabular-nums"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="manual-pm10-input"
+                    className="block font-medium text-slate-700 dark:text-slate-300 mb-1"
+                  >
+                    PM10 (µg/m³)
+                  </label>
+                  <input
+                    id="manual-pm10-input"
+                    type="number"
+                    min={0}
+                    max={1500}
+                    step={0.1}
+                    value={pm10Draft}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setPm10Draft(val);
+                      const num = parseFiniteNumber(val, 0, 1500);
+                      if (num !== null) {
+                        const pm25Num = parseFiniteNumber(pm25Draft, 0, 1000) ?? 0;
+                        setAqiDraft(String(Math.max(pm25ToUsAqi(pm25Num), pm10ToUsAqi(num))));
+                      }
+                    }}
+                    className="w-28 h-8 px-2.5 font-mono bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-md text-slate-900 dark:text-white tabular-nums"
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  className="h-8 px-3.5 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-md cursor-pointer whitespace-nowrap"
+                >
+                  Apply Reading
+                </button>
+
+                {manualError && (
+                  <span role="alert" className="text-xs font-medium text-rose-700 dark:text-rose-300">
+                    {manualError}
+                  </span>
+                )}
+              </form>
+            )}
           </div>
         </header>
 

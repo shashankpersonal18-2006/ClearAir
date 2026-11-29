@@ -418,10 +418,129 @@ const TRANSLATIONS: Record<string, UiStrings> = {
   },
 };
 
+const CATEGORY_LABELS: Record<string, Record<string, string>> = {
+  en: {
+    Good: "Good",
+    Moderate: "Moderate",
+    "Unhealthy for Sensitive Groups": "Unhealthy for Sensitive Groups",
+    Unhealthy: "Unhealthy",
+    "Very Unhealthy": "Very Unhealthy",
+    Hazardous: "Hazardous",
+  },
+  hi: {
+    Good: "अच्छा",
+    Moderate: "मध्यम",
+    "Unhealthy for Sensitive Groups": "संवेदनशील समूहों के लिए अस्वास्थ्यकर",
+    Unhealthy: "अस्वास्थ्यकर",
+    "Very Unhealthy": "अत्यधिक अस्वास्थ्यकर",
+    Hazardous: "खतरनाक",
+  },
+  bn: {
+    Good: "ভালো",
+    Moderate: "মাঝারি",
+    "Unhealthy for Sensitive Groups": "সংবেদনশীলদের জন্য অস্বাস্থ্যকর",
+    Unhealthy: "অস্বাস্থ্যকর",
+    "Very Unhealthy": "খুবই অস্বাস্থ্যকর",
+    Hazardous: "বিপজ্জনক",
+  },
+  ta: {
+    Good: "நல்லது",
+    Moderate: "மிதமானது",
+    "Unhealthy for Sensitive Groups": "உணர்திறன் உள்ளவர்களுக்கு ஆரோக்கியமற்றது",
+    Unhealthy: "ஆரோக்கியமற்றது",
+    "Very Unhealthy": "மிகவும் ஆரோக்கியமற்றது",
+    Hazardous: "ஆபத்தானது",
+  },
+  te: {
+    Good: "మంచిది",
+    Moderate: "మధ్యస్థం",
+    "Unhealthy for Sensitive Groups": "సున్నితమైన వారికి అనారోగ్యకరం",
+    Unhealthy: "అనారోగ్యకరం",
+    "Very Unhealthy": "చాలా అనారోగ్యకరం",
+    Hazardous: "ప్రమాదకరం",
+  },
+  mr: {
+    Good: "चांगली",
+    Moderate: "मध्यम",
+    "Unhealthy for Sensitive Groups": "संवेदनशील गटांसाठी अस्वास्थ्यकर",
+    Unhealthy: "अस्वास्थ्यकर",
+    "Very Unhealthy": "अत्यंत अस्वास्थ्यकर",
+    Hazardous: "धोकादायक",
+  },
+  gu: {
+    Good: "સારું",
+    Moderate: "મધ્યમ",
+    "Unhealthy for Sensitive Groups": "સંવેદનશીલ જૂથો માટે બિનઆરોગ્યપ્રદ",
+    Unhealthy: "બિનઆરોગ્યપ્રદ",
+    "Very Unhealthy": "અત્યંત બિનઆરોગ્યપ્રદ",
+    Hazardous: "જોખમી",
+  },
+  kn: {
+    Good: "ಉತ್ತಮ",
+    Moderate: "ಮಧ್ಯಮ",
+    "Unhealthy for Sensitive Groups": "ಸೂಕ್ಷ್ಮ ಗುಂಪುಗಳಿಗೆ ಅನಾರೋಗ್ಯಕರ",
+    Unhealthy: "ಅನಾರೋಗ್ಯಕರ",
+    "Very Unhealthy": "ಅತ್ಯಂತ ಅನಾರೋಗ್ಯಕರ",
+    Hazardous: "ಅಪಾಯಕಾರಿ",
+  },
+  ml: {
+    Good: "നല്ലത്",
+    Moderate: "മിതമായത്",
+    "Unhealthy for Sensitive Groups": "സെൻസിറ്റീവ് വിഭാഗങ്ങൾക്ക് അനാരോഗ്യകരം",
+    Unhealthy: "അനാരോഗ്യകരം",
+    "Very Unhealthy": "വളരെ അനാരോഗ്യകരം",
+    Hazardous: "അപകടകരം",
+  },
+  pa: {
+    Good: "ਚੰਗਾ",
+    Moderate: "ਦਰਮਿਆਨਾ",
+    "Unhealthy for Sensitive Groups": "ਸੰਵੇਦਨਸ਼ੀਲ ਲੋਕਾਂ ਲਈ ਗੈਰ-ਸਿਹਤਮੰਦ",
+    Unhealthy: "ਗੈਰ-ਸਿਹਤਮੰਦ",
+    "Very Unhealthy": "ਬਹੁਤ ਗੈਰ-ਸਿਹਤਮੰਦ",
+    Hazardous: "ਖ਼ਤਰਨਾਕ",
+  },
+  "zh-CN": {
+    Good: "优",
+    Moderate: "良 / 轻度敏感",
+    "Unhealthy for Sensitive Groups": "对敏感人群不健康",
+    Unhealthy: "不健康",
+    "Very Unhealthy": "非常不健康",
+    Hazardous: "严重污染",
+  },
+  pl: {
+    Good: "Dobra",
+    Moderate: "Umiarkowana",
+    "Unhealthy for Sensitive Groups": "Niezdrowa dla grup wrażliwych",
+    Unhealthy: "Niezdrowa",
+    "Very Unhealthy": "Bardzo niezdrowa",
+    Hazardous: "Niebezpieczna",
+  },
+  de: {
+    Good: "Gut",
+    Moderate: "Mäßig",
+    "Unhealthy for Sensitive Groups": "Ungesund für empfindliche Gruppen",
+    Unhealthy: "Ungesund",
+    "Very Unhealthy": "Sehr ungesund",
+    Hazardous: "Gesundheitsgefährdend",
+  },
+  es: {
+    Good: "Buena",
+    Moderate: "Moderada",
+    "Unhealthy for Sensitive Groups": "Dañina para grupos sensibles",
+    Unhealthy: "Dañina",
+    "Very Unhealthy": "Muy dañina",
+    Hazardous: "Peligrosa",
+  },
+};
+
 export function getUiStrings(langCode: string): UiStrings {
   return TRANSLATIONS[langCode] ?? BASE_EN;
 }
 
 export function getLanguageName(langCode: string): string {
   return SUPPORTED_LANGUAGES.find((l) => l.code === langCode)?.label ?? "English";
+}
+
+export function getLocalizedCategoryLabel(langCode: string, englishLabel: string): string {
+  return CATEGORY_LABELS[langCode]?.[englishLabel] ?? englishLabel;
 }
