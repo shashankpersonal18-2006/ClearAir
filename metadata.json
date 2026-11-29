@@ -1,0 +1,6 @@
+{
+  "name": "ClearAir",
+  "description": "GenAI-powered winter smog and urban air pollution assistant for tailored low-emission routines, indoor air quality protocols, impact analysis, live alerts, and local medical resource tracking.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
