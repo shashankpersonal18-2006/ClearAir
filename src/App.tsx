@@ -1,271 +1,825 @@
-import { useState, useEffect, useCallback, useRef } from "react";
-import { Header } from "./components/Header";
-import { LocationTelemetryHero, PRESET_CITIES } from "./components/LocationTelemetryHero";
-import { RoutineImpactSection } from "./components/RoutineImpactSection";
-import { IndoorAirSection } from "./components/IndoorAirSection";
-import { MedicalAndAdvisorSection } from "./components/MedicalAndAdvisorSection";
-import type { AirQualityReport, GeoLocation, HouseholdProfile, TailoredPlan } from "./types/air";
+import { useState, useEffect, useCallback, useRef, useMemo } from "react";
+import { AlertTriangle, Bell, CheckCircle2, Info, ShieldAlert, X } from "lucide-react";
+import { SidebarLayout } from "./components/SidebarLayout";
+import { TodayDashboard } from "./components/TodayDashboard";
+import { MyPlanView } from "./components/MyPlanView";
+import { IndoorAirView } from "./components/IndoorAirView";
+import { CommunityView } from "./components/CommunityView";
+import { ImpactView } from "./components/ImpactView";
+import { AskCoachView } from "./components/AskCoachView";
+import { DataMethodView } from "./components/DataMethodView";
+import type {
+  AirQualityReport,
+  GeoLocation,
+  HouseholdProfile,
+  ImpactProgress,
+  ModelAssumptions,
+  NavSection,
+  NotificationSettings,
+  PlanChecklistItem,
+  SmogPresetId,
+  TailoredPlan,
+} from "./types/air";
+import { SUPPORTED_LANGUAGES, getLanguageName } from "./i18n/translations";
+import {
+  DEFAULT_ASSUMPTIONS,
+  DEFAULT_IMPACT_PROGRESS,
+  DEFAULT_NOTIFICATION_SETTINGS,
+  DEFAULT_PLAN_CHECKLIST,
+  buildSimulatedReport,
+  cigaretteEquivalentsPerDay,
+  estimateIndoorLevels,
+} from "./utils/airCalculations";
+
+const DEFAULT_LOCATION: GeoLocation = {
+  id: "delhi",
+  name: "New Delhi",
+  admin1: "Delhi",
+  country: "India",
+  latitude: 28.6139,
+  longitude: 77.209,
+};
 
 const DEFAULT_PROFILE: HouseholdProfile = {
-  sensitiveGroups: ["School Children", "Asthma / COPD"],
+  sensitiveGroups: ["Children / Infants"],
   heatingSystem: "gas_furnace",
   cookingFuel: "gas_stove",
   filtrationSetup: "single_hepa",
-  commuteMode: "solo_car",
+  commuteMode: "public_transit",
   communityRole: "family_household",
   homeDraftiness: "moderate",
   customNotes: "",
 };
 
-export default function App() {
-  const [selectedLocation, setSelectedLocation] = useState<GeoLocation>(() => {
-    try {
-      const saved = localStorage.getItem("clearair_location_v1");
-      if (saved) return JSON.parse(saved) as GeoLocation;
-    } catch {
-      // ignore storage errors
-    }
-    return PRESET_CITIES[0];
-  });
+const NOTIFICATION_STORAGE_KEY = "clearair_notification_settings_v1";
 
+function loadNotificationSettings(): NotificationSettings {
+  try {
+    const raw = localStorage.getItem(NOTIFICATION_STORAGE_KEY);
+    if (!raw) return DEFAULT_NOTIFICATION_SETTINGS;
+    const parsed = JSON.parse(raw) as Partial<NotificationSettings>;
+    if (!Array.isArray(parsed.thresholds)) return DEFAULT_NOTIFICATION_SETTINGS;
+    return {
+      pushEnabled: Boolean(parsed.pushEnabled),
+      thresholds: DEFAULT_NOTIFICATION_SETTINGS.thresholds.map((def) => {
+        const match = parsed.thresholds?.find((t) => t.id === def.id);
+        return match ? { ...def, enabled: Boolean(match.enabled) } : def;
+      }),
+      customEnabled: Boolean(parsed.customEnabled),
+      customThreshold:
+        typeof parsed.customThreshold === "number" &&
+        parsed.customThreshold >= 10 &&
+        parsed.customThreshold <= 500
+          ? parsed.customThreshold
+          : DEFAULT_NOTIFICATION_SETTINGS.customThreshold,
+      quietHoursEnabled: Boolean(parsed.quietHoursEnabled),
+      quietStart:
+        typeof parsed.quietStart === "string" && parsed.quietStart
+          ? parsed.quietStart
+          : DEFAULT_NOTIFICATION_SETTINGS.quietStart,
+      quietEnd:
+        typeof parsed.quietEnd === "string" && parsed.quietEnd
+          ? parsed.quietEnd
+          : DEFAULT_NOTIFICATION_SETTINGS.quietEnd,
+    };
+  } catch {
+    return DEFAULT_NOTIFICATION_SETTINGS;
+  }
+}
+
+export default function App() {
+  const [activeSection, setActiveSection] = useState<NavSection>("today");
+  const [language, setLanguage] = useState<string>(() => {
+    try {
+      return localStorage.getItem("clearair_lang_v1") || "en";
+    } catch {
+      return "en";
+    }
+  });
+  const [theme, setTheme] = useState<"light" | "dark">(() => {
+    try {
+      return localStorage.getItem("clearair_theme_v1") === "dark" ? "dark" : "light";
+    } catch {
+      return "light";
+    }
+  });
+  const [smogPreset, setSmogPreset] = useState<SmogPresetId>("live");
+
+  const [activeLocation, setActiveLocation] = useState<GeoLocation>(DEFAULT_LOCATION);
   const [profile, setProfile] = useState<HouseholdProfile>(() => {
     try {
       const saved = localStorage.getItem("clearair_profile_v1");
-      if (saved) return JSON.parse(saved) as HouseholdProfile;
+      if (saved) return { ...DEFAULT_PROFILE, ...(JSON.parse(saved) as Partial<HouseholdProfile>) };
     } catch {
-      // ignore storage errors
+      // ignore
     }
     return DEFAULT_PROFILE;
   });
 
-  const [airReport, setAirReport] = useState<AirQualityReport | null>(null);
-  const [airLoading, setAirLoading] = useState(true);
+  const [assumptions, setAssumptions] = useState<ModelAssumptions>(() => {
+    try {
+      const saved = localStorage.getItem("clearair_assumptions_v1");
+      if (saved) return { ...DEFAULT_ASSUMPTIONS, ...(JSON.parse(saved) as Partial<ModelAssumptions>) };
+    } catch {
+      // ignore
+    }
+    return DEFAULT_ASSUMPTIONS;
+  });
+
+  const [checklist, setChecklist] = useState<PlanChecklistItem[]>(() => {
+    try {
+      const saved = localStorage.getItem("clearair_checklist_v1");
+      if (saved) return JSON.parse(saved) as PlanChecklistItem[];
+    } catch {
+      // ignore
+    }
+    return DEFAULT_PLAN_CHECKLIST;
+  });
+
+  const [impact, setImpact] = useState<ImpactProgress>(() => {
+    try {
+      const saved = localStorage.getItem("clearair_impact_v1");
+      if (saved) return { ...DEFAULT_IMPACT_PROGRESS, ...(JSON.parse(saved) as Partial<ImpactProgress>) };
+    } catch {
+      // ignore
+    }
+    return DEFAULT_IMPACT_PROGRESS;
+  });
+
+  const [liveAirReport, setLiveAirReport] = useState<AirQualityReport | null>(null);
+  const [loadingAir, setLoadingAir] = useState(true);
   const [airError, setAirError] = useState<string | null>(null);
   const [geolocating, setGeolocating] = useState(false);
 
   const [plan, setPlan] = useState<TailoredPlan | null>(null);
-  const [planLoading, setPlanLoading] = useState(false);
+  const [loadingPlan, setLoadingPlan] = useState(false);
   const [planError, setPlanError] = useState<string | null>(null);
 
-  const profileRef = useRef<HTMLDivElement | null>(null);
-  const lastPlannedKeyRef = useRef<string>("");
+  const [alertsDrawerOpen, setAlertsDrawerOpen] = useState(false);
+  const [profileModalOpen, setProfileModalOpen] = useState(false);
+  const [isSpeaking, setIsSpeaking] = useState(false);
+
+  // Push Notification State
+  const [notifSettings, setNotifSettings] = useState<NotificationSettings>(loadNotificationSettings);
+  const [browserPermission, setBrowserPermission] = useState<NotificationPermission | "unsupported">(() => {
+    if (typeof window === "undefined" || !("Notification" in window)) return "unsupported";
+    return Notification.permission;
+  });
+  const [notifFeedback, setNotifFeedback] = useState<string | null>(null);
+  const lastNotifiedKeyRef = useRef<string>("");
+
+  const activeAirReport = useMemo(
+    () => buildSimulatedReport(liveAirReport, smogPreset),
+    [liveAirReport, smogPreset]
+  );
+
+  // Sync theme class on document root
+  useEffect(() => {
+    const root = document.documentElement;
+    if (theme === "dark") root.classList.add("dark");
+    else root.classList.remove("dark");
+    try {
+      localStorage.setItem("clearair_theme_v1", theme);
+    } catch {
+      // ignore
+    }
+  }, [theme]);
 
   useEffect(() => {
     try {
-      localStorage.setItem("clearair_location_v1", JSON.stringify(selectedLocation));
+      localStorage.setItem("clearair_lang_v1", language);
     } catch {
-      // ignore storage errors
+      // ignore
     }
-  }, [selectedLocation]);
+  }, [language]);
 
   useEffect(() => {
     try {
       localStorage.setItem("clearair_profile_v1", JSON.stringify(profile));
     } catch {
-      // ignore storage errors
+      // ignore
     }
   }, [profile]);
 
-  const buildPlanCacheKey = (report: AirQualityReport, prof: HouseholdProfile) => {
-    const aqiBucket = Math.round(report.current.usAqi / 10) * 10;
-    return `${report.location.latitude.toFixed(2)},${report.location.longitude.toFixed(2)}|${aqiBucket}|${JSON.stringify(prof)}`;
-  };
+  useEffect(() => {
+    try {
+      localStorage.setItem("clearair_assumptions_v1", JSON.stringify(assumptions));
+    } catch {
+      // ignore
+    }
+  }, [assumptions]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("clearair_checklist_v1", JSON.stringify(checklist));
+    } catch {
+      // ignore
+    }
+  }, [checklist]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("clearair_impact_v1", JSON.stringify(impact));
+    } catch {
+      // ignore
+    }
+  }, [impact]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(NOTIFICATION_STORAGE_KEY, JSON.stringify(notifSettings));
+    } catch {
+      // ignore
+    }
+  }, [notifSettings]);
+
+  // Recompute badge unlocks dynamically
+  useEffect(() => {
+    const completed = checklist.filter((i) => i.completed);
+    const indoorCompleted = completed.filter((i) => i.category === "Indoor air").length;
+    const nextUnlocked = new Set<string>(impact.unlockedIds);
+
+    if (completed.length >= 1) nextUnlocked.add("first-step");
+    if (impact.streakDays >= 3) nextUnlocked.add("steady-streak");
+    if (completed.some((i) => i.id === "n95-commute")) nextUnlocked.add("seal-fit-pro");
+    if (completed.some((i) => i.id === "transit-swap")) nextUnlocked.add("clean-commuter");
+    if (indoorCompleted >= 3) nextUnlocked.add("sanctuary-builder");
+    if (impact.wroteLetter) nextUnlocked.add("civic-voice");
+    if (impact.usedSmogLens) nextUnlocked.add("smog-lens-spotter");
+    if (impact.sharedAlert && impact.usedSimulator) nextUnlocked.add("neighborhood-anchor");
+
+    const updatedArr = Array.from(nextUnlocked);
+    if (updatedArr.length !== impact.unlockedIds.length) {
+      setImpact((prev) => ({ ...prev, unlockedIds: updatedArr }));
+    }
+  }, [checklist, impact.streakDays, impact.wroteLetter, impact.usedSmogLens, impact.sharedAlert, impact.usedSimulator, impact.unlockedIds.length]);
+
+  const fetchAirQuality = useCallback(async (loc: GeoLocation) => {
+    setLoadingAir(true);
+    setAirError(null);
+    try {
+      const params = new URLSearchParams({
+        lat: String(loc.latitude),
+        lon: String(loc.longitude),
+        name: loc.name,
+        country: loc.country,
+      });
+      if (loc.admin1) params.set("admin1", loc.admin1);
+
+      const resp = await fetch(`/api/air-quality?${params.toString()}`);
+      const data = (await resp.json()) as AirQualityReport & { error?: string };
+      if (!resp.ok) {
+        setAirError(data.error ?? "Unable to load live air quality telemetry.");
+      } else {
+        setLiveAirReport(data);
+      }
+    } catch {
+      setAirError("Network error fetching local air quality data.");
+    } finally {
+      setLoadingAir(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchAirQuality(activeLocation);
+  }, [activeLocation, fetchAirQuality]);
 
   const generateTailoredPlan = useCallback(
-    async (reportToUse: AirQualityReport, profileToUse: HouseholdProfile, forceRefresh = false) => {
-      const cacheKey = buildPlanCacheKey(reportToUse, profileToUse);
-      if (!forceRefresh) {
-        try {
-          const raw = localStorage.getItem("clearair_plan_cache_v1");
-          if (raw) {
-            const parsed = JSON.parse(raw) as Record<string, { expiresAt: number; plan: TailoredPlan }>;
-            const hit = parsed[cacheKey];
-            if (hit && hit.expiresAt > Date.now()) {
-              setPlan(hit.plan);
-              setPlanError(null);
-              return;
-            }
-          }
-        } catch {
-          // ignore cache read errors
-        }
-      }
-
-      setPlanLoading(true);
+    async (reportToUse: AirQualityReport, profileToUse: HouseholdProfile, langCode: string) => {
+      setLoadingPlan(true);
       setPlanError(null);
       try {
         const resp = await fetch("/api/assistant/routine", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ airReport: reportToUse, profile: profileToUse }),
+          body: JSON.stringify({
+            airReport: reportToUse,
+            profile: profileToUse,
+            language: getLanguageName(langCode),
+          }),
         });
         const data = (await resp.json()) as TailoredPlan & { error?: string };
         if (!resp.ok) {
-          setPlanError(data.error ?? "Unable to generate tailored routine.");
+          setPlanError(data.error ?? "Unable to personalize brief right now.");
         } else {
           setPlan(data);
-          try {
-            const raw = localStorage.getItem("clearair_plan_cache_v1");
-            const existing = raw ? (JSON.parse(raw) as Record<string, { expiresAt: number; plan: TailoredPlan }>) : {};
-            existing[cacheKey] = { expiresAt: Date.now() + 30 * 60 * 1000, plan: data };
-            const keys = Object.keys(existing);
-            if (keys.length > 6) {
-              delete existing[keys[0]];
-            }
-            localStorage.setItem("clearair_plan_cache_v1", JSON.stringify(existing));
-          } catch {
-            // ignore cache write errors
-          }
         }
       } catch {
-        setPlanError("Network error while generating your tailored plan.");
+        setPlanError("Network error while personalizing brief.");
       } finally {
-        setPlanLoading(false);
+        setLoadingPlan(false);
       }
     },
     []
   );
 
-  const fetchAirQuality = useCallback(
-    async (loc: GeoLocation) => {
-      setAirLoading(true);
-      setAirError(null);
-      try {
-        const params = new URLSearchParams({
-          lat: String(loc.latitude),
-          lon: String(loc.longitude),
-          name: loc.name,
-          country: loc.country,
-        });
-        if (loc.admin1) params.set("admin1", loc.admin1);
-
-        const resp = await fetch(`/api/air-quality?${params.toString()}`);
-        const data = (await resp.json()) as AirQualityReport & { error?: string };
-        if (!resp.ok) {
-          setAirError(data.error ?? "Could not load air quality data.");
-          return;
-        }
-        setAirReport(data);
-
-        const key = `${loc.latitude.toFixed(2)},${loc.longitude.toFixed(2)}`;
-        if (lastPlannedKeyRef.current !== key) {
-          lastPlannedKeyRef.current = key;
-          generateTailoredPlan(data, profile, false);
-        }
-      } catch {
-        setAirError("Network error loading live air quality telemetry.");
-      } finally {
-        setAirLoading(false);
-      }
-    },
-    [generateTailoredPlan, profile]
-  );
-
+  // Evaluate browser push notifications when AQI thresholds cross
   useEffect(() => {
-    fetchAirQuality(selectedLocation);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedLocation.latitude, selectedLocation.longitude, selectedLocation.name]);
+    if (!activeAirReport || !notifSettings.pushEnabled) return;
+    if (typeof window === "undefined" || !("Notification" in window)) return;
+    if (Notification.permission !== "granted") return;
 
-  const handleUseCurrentLocation = () => {
+    const currentAqi = Math.round(activeAirReport.current.usAqi);
+    const breached = notifSettings.thresholds.filter((t) => t.enabled && currentAqi >= t.threshold);
+    if (breached.length === 0) return;
+
+    breached.sort((a, b) => b.threshold - a.threshold);
+    const highest = breached[0];
+    const notifyKey = `${activeAirReport.location.id}-${highest.threshold}-${smogPreset}`;
+    if (lastNotifiedKeyRef.current === notifyKey) return;
+    lastNotifiedKeyRef.current = notifyKey;
+
+    try {
+      new Notification(`Clear Air Coach: ${activeAirReport.location.name} AQI ${currentAqi}`, {
+        body: `${highest.label} threshold reached. PM2.5 is ${activeAirReport.current.pm25.toFixed(1)} µg/m³. Cleanest window: ${activeAirReport.cleanestWindow.label}.`,
+      });
+    } catch {
+      // ignore
+    }
+  }, [activeAirReport, notifSettings, smogPreset]);
+
+  const handleUseGeolocation = () => {
     if (!navigator.geolocation) {
-      setAirError("Geolocation is not supported by your browser. Please search by city name.");
+      setAirError("Geolocation is unavailable in this browser. Search a city above.");
       return;
     }
     setGeolocating(true);
-    setAirError(null);
-
     navigator.geolocation.getCurrentPosition(
       async (pos) => {
         try {
-          const resp = await fetch(
-            `/api/location/reverse?lat=${pos.coords.latitude}&lon=${pos.coords.longitude}`
-          );
+          const { latitude, longitude } = pos.coords;
+          const resp = await fetch(`/api/location/reverse?lat=${latitude}&lon=${longitude}`);
           const data = (await resp.json()) as { location?: GeoLocation };
-          if (data.location) {
-            setSelectedLocation(data.location);
-          } else {
-            setSelectedLocation({
-              id: "gps-current",
+          if (data.location) setActiveLocation(data.location);
+          else {
+            setActiveLocation({
+              id: `${latitude.toFixed(2)},${longitude.toFixed(2)}`,
               name: "Current Location",
               country: "",
-              latitude: pos.coords.latitude,
-              longitude: pos.coords.longitude,
+              latitude,
+              longitude,
             });
           }
         } catch {
-          setSelectedLocation({
-            id: "gps-current",
-            name: "Current Location",
-            country: "",
-            latitude: pos.coords.latitude,
-            longitude: pos.coords.longitude,
-          });
+          setAirError("Unable to resolve city name from GPS.");
         } finally {
           setGeolocating(false);
         }
       },
       () => {
         setGeolocating(false);
-        setAirError("Location permission was denied. You can search any city above.");
+        setAirError("Location permission denied. Search any city above.");
       },
       { timeout: 8000 }
     );
   };
 
-  const handleOpenProfile = () => {
-    profileRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+  const handleToggleSpeak = () => {
+    if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
+    if (isSpeaking) {
+      window.speechSynthesis.cancel();
+      setIsSpeaking(false);
+      return;
+    }
+    if (!activeAirReport) return;
+
+    const indoor = estimateIndoorLevels(activeAirReport.current.pm25, assumptions);
+    const cigs = cigaretteEquivalentsPerDay(activeAirReport.current.pm25);
+    const text =
+      plan?.summary && !activeAirReport.isSimulated
+        ? `${activeAirReport.location.name}. PM2.5 is ${activeAirReport.current.pm25.toFixed(1)} micrograms per cubic meter, ${activeAirReport.category.label}. ${plan.summary}`
+        : `${activeAirReport.location.name}. Fine particles are ${activeAirReport.current.pm25.toFixed(1)} micrograms per cubic meter, rated ${activeAirReport.category.label}, roughly ${cigs} cigarette equivalents per day. With windows shut indoor air drops near ${indoor.shutWindows} micrograms per cubic meter, or ${indoor.shutPlusPurifier} with HEPA filtration. Cleanest outdoor window is ${activeAirReport.cleanestWindow.label}.`;
+
+    const utterance = new SpeechSynthesisUtterance(text);
+    const langOpt = SUPPORTED_LANGUAGES.find((l) => l.code === language);
+    if (langOpt) utterance.lang = langOpt.speechLang;
+    utterance.onend = () => setIsSpeaking(false);
+    utterance.onerror = () => setIsSpeaking(false);
+    window.speechSynthesis.cancel();
+    setIsSpeaking(true);
+    window.speechSynthesis.speak(utterance);
   };
 
+  const handleToggleMasterPush = async () => {
+    setNotifFeedback(null);
+    if (!notifSettings.pushEnabled) {
+      if (typeof window === "undefined" || !("Notification" in window)) {
+        setBrowserPermission("unsupported");
+        setNotifSettings((prev) => ({ ...prev, pushEnabled: true }));
+        setNotifFeedback("Preferences saved locally.");
+        return;
+      }
+      if (Notification.permission === "default") {
+        try {
+          const perm = await Notification.requestPermission();
+          setBrowserPermission(perm);
+        } catch {
+          // ignore
+        }
+      } else {
+        setBrowserPermission(Notification.permission);
+      }
+      setNotifSettings((prev) => ({ ...prev, pushEnabled: true }));
+    } else {
+      setNotifSettings((prev) => ({ ...prev, pushEnabled: false }));
+    }
+  };
+
+  const handleSendTestAlert = () => {
+    const city = activeAirReport?.location.name ?? "Your Area";
+    const aqi = activeAirReport ? Math.round(activeAirReport.current.usAqi) : 142;
+    if (typeof window !== "undefined" && "Notification" in window && Notification.permission === "granted") {
+      try {
+        new Notification(`Clear Air Coach Test: ${city} AQI ${aqi}`, {
+          body: "Push notifications are active for your selected AQI thresholds.",
+        });
+        setNotifFeedback(`Test alert sent for ${city} (US AQI ${aqi}).`);
+        return;
+      } catch {
+        // ignore
+      }
+    }
+    setNotifFeedback(`Simulated preview: ${city} US AQI ${aqi}. Grant notification permission for OS alerts.`);
+  };
+
+  const handleToggleChecklistItem = (id: string) => {
+    setChecklist((prev) =>
+      prev.map((item) => {
+        if (item.id !== id) return item;
+        const nextCompleted = !item.completed;
+        if (item.co2SavedKg > 0) {
+          setImpact((imp) => ({
+            ...imp,
+            co2AvoidedWinterKg: Math.max(
+              0,
+              Math.round((imp.co2AvoidedWinterKg + (nextCompleted ? item.co2SavedKg : -item.co2SavedKg)) * 10) / 10
+            ),
+          }));
+        }
+        setImpact((imp) => {
+          const nextDaily = [...imp.dailyCounts];
+          nextDaily[6] = Math.max(0, (nextDaily[6] ?? 0) + (nextCompleted ? 1 : -1));
+          return { ...imp, dailyCounts: nextDaily };
+        });
+        return { ...item, completed: nextCompleted };
+      })
+    );
+  };
+
+  const handleAddCustomChecklistItem = (newItem: {
+    title: string;
+    category: PlanChecklistItem["category"];
+    whyItWorks: string;
+    costEffort: string;
+  }) => {
+    setChecklist((prev) => [
+      {
+        id: `custom-${Date.now()}`,
+        title: newItem.title,
+        category: newItem.category,
+        whyItWorks: newItem.whyItWorks,
+        doseReduction: "Household custom goal",
+        costEffort: newItem.costEffort,
+        co2SavedKg: 0,
+        completed: false,
+      },
+      ...prev,
+    ]);
+  };
+
+  const planCompletionPct =
+    checklist.length > 0
+      ? Math.round((checklist.filter((c) => c.completed).length / checklist.length) * 100)
+      : 0;
+
   return (
-    <div className="min-h-screen flex flex-col bg-[#F8FAFC] text-slate-900">
-      <Header onOpenProfile={handleOpenProfile} />
+    <>
+      <SidebarLayout
+        activeSection={activeSection}
+        onSelectSection={setActiveSection}
+        language={language}
+        onChangeLanguage={(code) => setLanguage(code)}
+        theme={theme}
+        onToggleTheme={() => setTheme((t) => (t === "light" ? "dark" : "light"))}
+        smogPreset={smogPreset}
+        onChangeSmogPreset={setSmogPreset}
+        airReport={activeAirReport}
+        activeLocation={activeLocation}
+        onSelectLocation={(loc) => {
+          setSmogPreset("live");
+          setActiveLocation(loc);
+          setPlan(null);
+        }}
+        onUseGeolocation={handleUseGeolocation}
+        geolocating={geolocating}
+        isSpeaking={isSpeaking}
+        onToggleSpeak={handleToggleSpeak}
+        alertsDrawerOpen={alertsDrawerOpen}
+        onToggleAlertsDrawer={() => setAlertsDrawerOpen((o) => !o)}
+        profile={profile}
+        onOpenProfileModal={() => setProfileModalOpen(true)}
+        planCompletionPct={planCompletionPct}
+      >
+        {/* Top Expandable Alerts Drawer */}
+        {alertsDrawerOpen && activeAirReport && (
+          <div className="mb-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <Bell className="w-4 h-4 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+                <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                  Active Air Quality Alerts · {activeAirReport.location.name}
+                </h2>
+              </div>
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveSection("community");
+                    setAlertsDrawerOpen(false);
+                  }}
+                  className="text-xs font-semibold text-indigo-700 dark:text-teal-400 hover:underline cursor-pointer"
+                >
+                  Configure push thresholds →
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAlertsDrawerOpen(false)}
+                  aria-label="Close alerts panel"
+                  className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
 
-      <main className="flex-1 mx-auto w-full max-w-[1320px] px-4 sm:px-6 lg:px-8">
-        <LocationTelemetryHero
-          selectedLocation={selectedLocation}
-          airReport={airReport}
-          loading={airLoading}
-          error={airError}
-          onSelectLocation={(loc) => setSelectedLocation(loc)}
-          onRefresh={() => fetchAirQuality(selectedLocation)}
-          onUseCurrentLocation={handleUseCurrentLocation}
-          geolocating={geolocating}
-        />
-
-        <RoutineImpactSection
-          profile={profile}
-          onChangeProfile={setProfile}
-          airReport={airReport}
-          plan={plan}
-          loading={planLoading}
-          error={planError}
-          onGeneratePlan={() => {
-            if (airReport) {
-              generateTailoredPlan(airReport, profile, true);
-            }
-          }}
-          profileSectionRef={profileRef}
-        />
-
-        <IndoorAirSection airReport={airReport} plan={plan} />
-
-        <MedicalAndAdvisorSection airReport={airReport} profile={profile} />
-      </main>
-
-      <footer className="border-t border-slate-200 bg-white py-8 mt-8">
-        <div className="mx-auto max-w-[1320px] px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 text-xs text-slate-500">
-          <div>
-            <span className="font-semibold text-slate-800">ClearAir</span>
-            <span className="mx-2" aria-hidden="true">·</span>
-            <span>Environmental health guidance is informational and does not replace clinical care.</span>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {activeAirReport.alerts.map((al) => {
+                const Icon =
+                  al.severity === "critical"
+                    ? ShieldAlert
+                    : al.severity === "warning"
+                    ? AlertTriangle
+                    : al.severity === "advisory"
+                    ? Info
+                    : CheckCircle2;
+                return (
+                  <div
+                    key={al.id}
+                    className="p-4 rounded-lg bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 space-y-1.5"
+                  >
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="inline-flex items-center gap-1.5 font-semibold text-slate-900 dark:text-white">
+                        <Icon className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                        <span>{al.title}</span>
+                      </span>
+                      <span className="font-mono text-slate-500 dark:text-slate-400">{al.metric}</span>
+                    </div>
+                    <p className="text-xs text-slate-600 dark:text-slate-300">{al.detail}</p>
+                    <p className="text-xs font-medium text-indigo-700 dark:text-teal-400">
+                      Action: {al.actionTip}
+                    </p>
+                  </div>
+                );
+              })}
+            </div>
           </div>
-          <div className="flex flex-wrap items-center gap-4">
-            <span>Air telemetry: Open-Meteo</span>
-            <span aria-hidden="true">·</span>
-            <span>Medical directory: OpenStreetMap</span>
+        )}
+
+        {/* Active Navigation Section */}
+        {activeSection === "today" && (
+          <TodayDashboard
+            airReport={activeAirReport}
+            loadingAir={loadingAir}
+            airError={airError}
+            plan={plan}
+            loadingPlan={loadingPlan}
+            planError={planError}
+            onRefreshPlan={() => {
+              if (activeAirReport) generateTailoredPlan(activeAirReport, profile, language);
+            }}
+            assumptions={assumptions}
+            impact={impact}
+            language={language}
+            onNavigate={setActiveSection}
+          />
+        )}
+
+        {activeSection === "plan" && (
+          <MyPlanView
+            checklist={checklist}
+            onToggleItem={handleToggleChecklistItem}
+            onAddCustomItem={handleAddCustomChecklistItem}
+            onRemoveItem={(id) => setChecklist((prev) => prev.filter((item) => item.id !== id))}
+            airReport={activeAirReport}
+            plan={plan}
+            loadingPlan={loadingPlan}
+            planError={planError}
+            onRefreshPlan={() => {
+              if (activeAirReport) generateTailoredPlan(activeAirReport, profile, language);
+            }}
+          />
+        )}
+
+        {activeSection === "indoor" && (
+          <IndoorAirView
+            airReport={activeAirReport}
+            assumptions={assumptions}
+            language={language}
+            onMarkSmogLensUsed={() => setImpact((p) => ({ ...p, usedSmogLens: true }))}
+          />
+        )}
+
+        {activeSection === "community" && (
+          <CommunityView
+            airReport={activeAirReport}
+            language={language}
+            notifSettings={notifSettings}
+            onChangeNotifSettings={setNotifSettings}
+            browserPermission={browserPermission}
+            notifFeedback={notifFeedback}
+            onToggleMasterPush={handleToggleMasterPush}
+            onSendTestAlert={handleSendTestAlert}
+            onMarkAlertShared={() => setImpact((p) => ({ ...p, sharedAlert: true }))}
+            onMarkLetterWrote={() => setImpact((p) => ({ ...p, wroteLetter: true }))}
+          />
+        )}
+
+        {activeSection === "impact" && (
+          <ImpactView
+            airReport={activeAirReport}
+            assumptions={assumptions}
+            impact={impact}
+            checklist={checklist}
+            onMarkSimulatorUsed={() => setImpact((p) => ({ ...p, usedSimulator: true }))}
+          />
+        )}
+
+        {activeSection === "coach" && (
+          <AskCoachView airReport={activeAirReport} profile={profile} language={language} />
+        )}
+
+        {activeSection === "method" && (
+          <DataMethodView assumptions={assumptions} onChangeAssumptions={setAssumptions} />
+        )}
+      </SidebarLayout>
+
+      {/* Household Setup Modal */}
+      {profileModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Household Setup"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60"
+        >
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl max-w-lg w-full p-6 space-y-4 shadow-xl max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between">
+              <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white">
+                Household Setup
+              </h2>
+              <button
+                type="button"
+                onClick={() => setProfileModalOpen(false)}
+                className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div>
+              <div className="text-xs font-medium text-slate-700 dark:text-slate-300 mb-2">
+                Sensitive household members
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {["Children / Infants", "Asthma / COPD", "Older Adults (65+)", "Outdoor Worker"].map(
+                  (grp) => {
+                    const active = profile.sensitiveGroups.includes(grp);
+                    return (
+                      <button
+                        key={grp}
+                        type="button"
+                        onClick={() =>
+                          setProfile((prev) => ({
+                            ...prev,
+                            sensitiveGroups: active
+                              ? prev.sensitiveGroups.filter((g) => g !== grp)
+                              : [...prev.sensitiveGroups, grp],
+                          }))
+                        }
+                        className={`px-3 py-1.5 text-xs rounded-lg border cursor-pointer ${
+                          active
+                            ? "bg-indigo-600 border-indigo-600 text-white"
+                            : "bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300"
+                        }`}
+                      >
+                        {grp}
+                      </button>
+                    );
+                  }
+                )}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <div>
+                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Heating system
+                </label>
+                <select
+                  value={profile.heatingSystem}
+                  onChange={(e) =>
+                    setProfile((p) => ({
+                      ...p,
+                      heatingSystem: e.target.value as HouseholdProfile["heatingSystem"],
+                    }))
+                  }
+                  className="w-full h-9 px-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white"
+                >
+                  <option value="gas_furnace">Gas furnace / boiler</option>
+                  <option value="wood_solid">Wood / solid fuel stove</option>
+                  <option value="electric_heatpump">Electric heat pump</option>
+                  <option value="district_radiator">District radiator heating</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Cooking fuel
+                </label>
+                <select
+                  value={profile.cookingFuel}
+                  onChange={(e) =>
+                    setProfile((p) => ({
+                      ...p,
+                      cookingFuel: e.target.value as HouseholdProfile["cookingFuel"],
+                    }))
+                  }
+                  className="w-full h-9 px-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white"
+                >
+                  <option value="gas_stove">Gas burner</option>
+                  <option value="electric_induction">Electric / Induction</option>
+                  <option value="biomass_kerosene">Biomass / Kerosene</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Indoor filtration
+                </label>
+                <select
+                  value={profile.filtrationSetup}
+                  onChange={(e) =>
+                    setProfile((p) => ({
+                      ...p,
+                      filtrationSetup: e.target.value as HouseholdProfile["filtrationSetup"],
+                    }))
+                  }
+                  className="w-full h-9 px-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white"
+                >
+                  <option value="none">No air purifier yet</option>
+                  <option value="single_hepa">Single HEPA room unit</option>
+                  <option value="multi_hepa">Multiple HEPA units</option>
+                  <option value="diy_corsi_rosenthal">DIY Corsi-Rosenthal box</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Primary commute
+                </label>
+                <select
+                  value={profile.commuteMode}
+                  onChange={(e) =>
+                    setProfile((p) => ({
+                      ...p,
+                      commuteMode: e.target.value as HouseholdProfile["commuteMode"],
+                    }))
+                  }
+                  className="w-full h-9 px-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white"
+                >
+                  <option value="public_transit">Public transit (Rail / Bus)</option>
+                  <option value="solo_car">Solo car commute</option>
+                  <option value="carpool_ev">Carpool / EV</option>
+                  <option value="walk_bike">Walk / Bike</option>
+                  <option value="remote_home">Remote / Home-based</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setProfileModalOpen(false);
+                  if (activeAirReport) generateTailoredPlan(activeAirReport, profile, language);
+                }}
+                className="h-9 px-4 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg cursor-pointer"
+              >
+                Save &amp; Update Coach Brief
+              </button>
+            </div>
           </div>
         </div>
-      </footer>
-    </div>
+      )}
+    </>
   );
 }

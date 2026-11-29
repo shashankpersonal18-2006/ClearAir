@@ -8,6 +8,7 @@ import { GoogleGenAI, Type, ThinkingLevel } from "@google/genai";
 import type {
   AirQualityAlert,
   AirQualityReport,
+  DailyForecastPoint,
   GeoLocation,
   GroundingSource,
   HouseholdProfile,
@@ -311,7 +312,7 @@ async function sleep(ms: number): Promise<void> {
 async function generateWithResilience(
   ai: GoogleGenAI,
   params: {
-    contents: string;
+    contents: unknown;
     systemInstruction?: string;
     responseMimeType?: string;
     responseSchema?: unknown;
@@ -357,7 +358,7 @@ async function generateWithResilience(
       try {
         return await ai.models.generateContent({
           model,
-          contents: params.contents,
+          contents: params.contents as Parameters<typeof ai.models.generateContent>[0]["contents"],
           config: buildConfig(model, Boolean(params.useSearchGrounding)),
         });
       } catch (err) {
@@ -525,7 +526,7 @@ function formatGeminiError(err: unknown): { status: number; message: string } {
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: "1mb" }));
+  app.use(express.json({ limit: "6mb" }));
 
   app.get("/api/health", (_req: Request, res: Response) => {
     res.json({ ok: true, timestamp: new Date().toISOString() });
@@ -671,7 +672,7 @@ async function startServer() {
         "us_aqi,european_aqi,pm10,pm2_5,carbon_monoxide,nitrogen_dioxide,sulphur_dioxide,ozone,aerosol_optical_depth"
       );
       aqUrl.searchParams.set("hourly", "us_aqi,pm2_5,pm10,nitrogen_dioxide,ozone");
-      aqUrl.searchParams.set("forecast_days", "2");
+      aqUrl.searchParams.set("forecast_days", "5");
       aqUrl.searchParams.set("timezone", "auto");
 
       const weatherUrl = new URL("https://api.open-meteo.com/v1/forecast");
@@ -740,6 +741,37 @@ async function startServer() {
         }
       }
 
+      const dailyBuckets = new Map<string, { aqis: number[]; pms: number[] }>();
+      if (hourlyRaw?.time) {
+        for (let i = 0; i < hourlyRaw.time.length; i++) {
+          const dayKey = hourlyRaw.time[i].slice(0, 10);
+          const aqiVal = Number(hourlyRaw.us_aqi?.[i] ?? usAqi);
+          const pmVal = Number(hourlyRaw.pm2_5?.[i] ?? pm25);
+          const bucket = dailyBuckets.get(dayKey) ?? { aqis: [], pms: [] };
+          bucket.aqis.push(aqiVal);
+          bucket.pms.push(pmVal);
+          dailyBuckets.set(dayKey, bucket);
+        }
+      }
+
+      const dailyForecast: DailyForecastPoint[] = Array.from(dailyBuckets.entries())
+        .slice(0, 5)
+        .map(([date, bucket], idx) => {
+          const avgAqi = Math.round(bucket.aqis.reduce((s, v) => s + v, 0) / Math.max(1, bucket.aqis.length));
+          const maxAqi = Math.round(Math.max(...bucket.aqis));
+          const avgPm25 =
+            Math.round((bucket.pms.reduce((s, v) => s + v, 0) / Math.max(1, bucket.pms.length)) * 10) / 10;
+          const maxPm25 = Math.round(Math.max(...bucket.pms) * 10) / 10;
+          const d = new Date(`${date}T12:00:00`);
+          const label =
+            idx === 0
+              ? "Today"
+              : Number.isNaN(d.getTime())
+              ? date
+              : d.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" });
+          return { date, label, avgAqi, maxAqi, avgPm25, maxPm25 };
+        });
+
       const category = classifyAqi(usAqi);
       const inversion = computeInversionRisk(tempC, windKmh, pressureHpa, pm25);
       const cleanestWindow = findCleanestWindow(hourly);
@@ -775,6 +807,7 @@ async function startServer() {
         inversion,
         cleanestWindow,
         hourly,
+        dailyForecast,
         alerts,
       };
 
@@ -1014,6 +1047,10 @@ ${osmContext || "No Overpass records returned; provide well-known major public h
   app.post("/api/assistant/routine", async (req: Request, res: Response) => {
     const airReport = req.body?.airReport as AirQualityReport | undefined;
     const profile = req.body?.profile as HouseholdProfile | undefined;
+    const language =
+      typeof req.body?.language === "string" && req.body.language.trim()
+        ? req.body.language.trim().slice(0, 40)
+        : "English";
 
     if (!airReport?.location?.name || !airReport?.current || !profile) {
       res.status(400).json({ error: "Live air quality telemetry and household profile are required." });
@@ -1025,6 +1062,7 @@ ${osmContext || "No Overpass records returned; provide well-known major public h
       aqiBucket: Math.round(airReport.current.usAqi / 10) * 10,
       pmBucket: Math.round(airReport.current.pm25 / 5) * 5,
       inv: airReport.inversion.riskLevel,
+      language,
       profile,
     });
 
@@ -1062,12 +1100,12 @@ HOUSEHOLD & LIFESTYLE PROFILE:
 - Community Role: ${profile.communityRole}
 - Specific Notes: ${profile.customNotes || "None"}
 
-Generate a realistic, scientifically accurate, location-aware daily plan. Clearly explain the direct health and emission impact of each choice in plain, empowering language.`;
+Generate a realistic, scientifically accurate, location-aware daily plan. Clearly explain the direct health and emission impact of each choice in plain, empowering language. Write all descriptive string values in ${language} (keeping enum priority/costTier keys exact in English).`;
 
           const response = await generateWithResilience(ai, {
             contents: prompt,
             systemInstruction:
-              "Provide practical, evidence-based winter smog mitigation guidance tailored to the user's exact air telemetry and home/commute setup. Avoid generic clichés; quantify personal exposure and neighborhood emission impacts conservatively and transparently.",
+              `Provide practical, evidence-based winter smog mitigation guidance tailored to the user's exact air telemetry and home/commute setup. Respond in ${language} for all narrative text fields. Avoid generic clichés; quantify personal exposure and neighborhood emission impacts conservatively and transparently.`,
             responseMimeType: "application/json",
             responseSchema: {
               type: Type.OBJECT,
@@ -1222,6 +1260,10 @@ Generate a realistic, scientifically accurate, location-aware daily plan. Clearl
     const airReport = req.body?.airReport as AirQualityReport | undefined;
     const profile = req.body?.profile as HouseholdProfile | undefined;
     const useSearchGrounding = Boolean(req.body?.useSearchGrounding);
+    const language =
+      typeof req.body?.language === "string" && req.body.language.trim()
+        ? req.body.language.trim().slice(0, 40)
+        : "English";
     const history: unknown[] = Array.isArray(req.body?.history) ? req.body.history : [];
 
     if (!question || question.length > 1500) {
@@ -1256,15 +1298,17 @@ Cleanest 3h Window: ${airReport.cleanestWindow.label} (avg AQI ${airReport.clean
       const prompt = `${contextBlock}
 ${profileBlock}
 
-${recentHistory ? `Conversation History:\n${recentHistory}\n\n` : ""}User Question: ${question}`;
+${recentHistory ? `Conversation History:\n${recentHistory}\n\n` : ""}User Question: ${question}
+
+Respond naturally in ${language}.`;
 
       let response;
       let searchFallbackUsed = false;
+      const sysInstruction = `You are Clear Air Coach, a practical, empathetic environmental health and community resilience specialist. Answer clearly in ${language} using the live local air quality readings and household setup. Explain the direct cause-and-effect impact of recommended actions. Include a brief medical disclaimer if symptoms like chest tightness, wheezing, or shortness of breath are mentioned.`;
       try {
         response = await generateWithResilience(ai, {
           contents: prompt,
-          systemInstruction:
-            "You are ClearAir, a practical, empathetic environmental health and community resilience assistant. Answer clearly using the live local air quality readings and household setup. Explain the direct cause-and-effect impact of recommended actions. Include a brief medical disclaimer if symptoms like chest tightness, wheezing, or shortness of breath are mentioned.",
+          systemInstruction: sysInstruction,
           useSearchGrounding,
         });
       } catch (err) {
@@ -1272,8 +1316,7 @@ ${recentHistory ? `Conversation History:\n${recentHistory}\n\n` : ""}User Questi
           searchFallbackUsed = true;
           response = await generateWithResilience(ai, {
             contents: prompt,
-            systemInstruction:
-              "You are ClearAir, a practical, empathetic environmental health and community resilience assistant. Answer clearly using the live local air quality readings and household setup. Explain the direct cause-and-effect impact of recommended actions. Include a brief medical disclaimer if symptoms like chest tightness, wheezing, or shortness of breath are mentioned.",
+            systemInstruction: sysInstruction,
             useSearchGrounding: false,
           });
         } else {
@@ -1300,6 +1343,131 @@ ${recentHistory ? `Conversation History:\n${recentHistory}\n\n` : ""}User Questi
           : replyText,
         sources: sources.slice(0, 6),
       });
+    } catch (err) {
+      const formatted = formatGeminiError(err);
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
+  app.post("/api/assistant/photo-check", async (req: Request, res: Response) => {
+    const imageBase64 = typeof req.body?.imageBase64 === "string" ? req.body.imageBase64.trim() : "";
+    const mimeType = typeof req.body?.mimeType === "string" ? req.body.mimeType.trim() : "";
+    const question =
+      typeof req.body?.question === "string" ? req.body.question.trim().slice(0, 500) : "";
+    const airReport = req.body?.airReport as AirQualityReport | undefined;
+    const language =
+      typeof req.body?.language === "string" && req.body.language.trim()
+        ? req.body.language.trim().slice(0, 40)
+        : "English";
+
+    const allowedMimes = new Set(["image/jpeg", "image/png", "image/webp"]);
+    if (!allowedMimes.has(mimeType)) {
+      res.status(400).json({ error: "Please upload a JPEG, PNG, or WebP photo." });
+      return;
+    }
+    if (!imageBase64 || imageBase64.length > 4_200_000) {
+      res.status(400).json({ error: "Image payload is missing or exceeds the 3 MB limit." });
+      return;
+    }
+
+    try {
+      const ai = getGeminiClient();
+      const contextLine = airReport
+        ? `Current outdoor reading in ${airReport.location.name}: PM2.5 ${airReport.current.pm25.toFixed(1)} µg/m³, US AQI ${Math.round(airReport.current.usAqi)} (${airReport.category.label}).`
+        : "";
+
+      const prompt = `Inspect this household or street environment photo (could show windows, stove/kitchen exhaust, air purifier placement, mask fit, or outdoor haze) for winter smog and indoor air quality risks.
+${contextLine}
+${question ? `User question: ${question}` : "Identify air infiltration leaks, combustion smoke sources, filtration placement issues, or respirator fit gaps, and give practical low-cost fixes."}
+Write summary, findings, recommendedFixes, and estimatedImpact in ${language}.`;
+
+      const response = await generateWithResilience(ai, {
+        contents: [
+          {
+            role: "user",
+            parts: [
+              { inlineData: { data: imageBase64, mimeType } },
+              { text: prompt },
+            ],
+          },
+        ],
+        systemInstruction: `You are Smog Lens, an indoor air quality and respirator-fit inspector. Be honest about what is visible in the photo without inventing objects that are not shown. Keep fixes practical and respond in ${language}.`,
+        responseMimeType: "application/json",
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            riskLevel: { type: Type.STRING, description: "Must be one of: High, Moderate, Low" },
+            summary: { type: Type.STRING },
+            findings: { type: Type.ARRAY, items: { type: Type.STRING } },
+            recommendedFixes: { type: Type.ARRAY, items: { type: Type.STRING } },
+            estimatedImpact: { type: Type.STRING },
+          },
+          required: ["riskLevel", "summary", "findings", "recommendedFixes", "estimatedImpact"],
+        },
+      });
+
+      const parsed = JSON.parse((response.text ?? "{}").trim()) as Record<string, unknown>;
+      res.json(parsed);
+    } catch (err) {
+      const formatted = formatGeminiError(err);
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
+  app.post("/api/assistant/letter", async (req: Request, res: Response) => {
+    const recipientType =
+      typeof req.body?.recipientType === "string" ? req.body.recipientType.trim().slice(0, 60) : "School Principal";
+    const recipientName =
+      typeof req.body?.recipientName === "string" ? req.body.recipientName.trim().slice(0, 80) : "";
+    const organization =
+      typeof req.body?.organization === "string" ? req.body.organization.trim().slice(0, 120) : "";
+    const askSummary =
+      typeof req.body?.askSummary === "string" ? req.body.askSummary.trim().slice(0, 500) : "";
+    const contextNotes =
+      typeof req.body?.contextNotes === "string" ? req.body.contextNotes.trim().slice(0, 600) : "";
+    const airReport = req.body?.airReport as AirQualityReport | undefined;
+    const language =
+      typeof req.body?.language === "string" && req.body.language.trim()
+        ? req.body.language.trim().slice(0, 40)
+        : "English";
+
+    if (!askSummary) {
+      res.status(400).json({ error: "Please describe what clean-air action you are requesting." });
+      return;
+    }
+
+    try {
+      const ai = getGeminiClient();
+      const airBlock = airReport
+        ? `City: ${airReport.location.name}, ${airReport.location.country}; Current US AQI: ${Math.round(airReport.current.usAqi)} (${airReport.category.label}); PM2.5: ${airReport.current.pm25.toFixed(1)} µg/m³ (WHO 24h guideline: 15 µg/m³).`
+        : "";
+
+      const prompt = `Draft a constructive, polite, fact-based civic or community letter written in ${language}.
+Recipient Role: ${recipientType}
+${recipientName ? `Recipient Name: ${recipientName}` : ""}
+${organization ? `Organization / School / Building: ${organization}` : ""}
+${airBlock}
+Primary Request: ${askSummary}
+${contextNotes ? `Additional Context: ${contextNotes}` : ""}
+
+Keep the tone collaborative, concise (under 250 words), grounded in public health evidence (WHO PM2.5 guideline 15 µg/m³ and classroom/workplace filtration benefits), and ready to copy and send.`;
+
+      const response = await generateWithResilience(ai, {
+        contents: prompt,
+        systemInstruction: `Write clear, respectful civic advocacy letters in ${language} that cite real local AQI/PM2.5 data accurately and propose constructive solutions.`,
+        responseMimeType: "application/json",
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            subject: { type: Type.STRING },
+            body: { type: Type.STRING },
+          },
+          required: ["subject", "body"],
+        },
+      });
+
+      const parsed = JSON.parse((response.text ?? "{}").trim()) as Record<string, unknown>;
+      res.json(parsed);
     } catch (err) {
       const formatted = formatGeminiError(err);
       res.status(formatted.status).json({ error: formatted.message });

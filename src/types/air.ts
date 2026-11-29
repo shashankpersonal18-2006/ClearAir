@@ -1,3 +1,14 @@
+export type NavSection =
+  | "today"
+  | "plan"
+  | "indoor"
+  | "community"
+  | "impact"
+  | "coach"
+  | "method";
+
+export type SmogPresetId = "live" | "pm20" | "pm60" | "pm150" | "pm320";
+
 export interface GeoLocation {
   id: string;
   name: string;
@@ -18,6 +29,15 @@ export interface HourlyAirPoint {
   ozone: number;
 }
 
+export interface DailyForecastPoint {
+  date: string;
+  label: string;
+  avgAqi: number;
+  maxAqi: number;
+  avgPm25: number;
+  maxPm25: number;
+}
+
 export interface AirQualityAlert {
   id: string;
   severity: "critical" | "warning" | "advisory" | "nominal";
@@ -30,6 +50,8 @@ export interface AirQualityAlert {
 export interface AirQualityReport {
   location: GeoLocation;
   fetchedAt: string;
+  isSimulated?: boolean;
+  simulationLabel?: string;
   current: {
     usAqi: number;
     europeanAqi: number;
@@ -64,6 +86,7 @@ export interface AirQualityReport {
     avgPm25: number;
   };
   hourly: HourlyAirPoint[];
+  dailyForecast: DailyForecastPoint[];
   alerts: AirQualityAlert[];
 }
 
@@ -176,4 +199,49 @@ export interface NotificationSettings {
   quietHoursEnabled: boolean;
   quietStart: string;
   quietEnd: string;
+}
+
+export interface PlanChecklistItem {
+  id: string;
+  category: "Daily routine" | "Indoor air" | "Sustainable";
+  title: string;
+  whyItWorks: string;
+  doseReduction: string;
+  costEffort: string;
+  co2SavedKg: number;
+  completed: boolean;
+}
+
+export interface PhotoCheckResult {
+  riskLevel: "High" | "Moderate" | "Low";
+  summary: string;
+  findings: string[];
+  recommendedFixes: string[];
+  estimatedImpact: string;
+}
+
+export interface LetterDraft {
+  subject: string;
+  body: string;
+}
+
+export interface ModelAssumptions {
+  openWindowRatio: number; // e.g., 0.85
+  shutWindowRatio: number; // e.g., 0.35
+  purifierReductionRatio: number; // e.g., 0.65
+  n95FiltrationEfficiency: number; // e.g., 0.85
+  inhalationRateM3PerHour: number; // e.g., 0.65
+  carCo2GramsPerKm: number; // e.g., 170
+}
+
+export interface ImpactProgress {
+  streakDays: number;
+  daysTracked: number;
+  co2AvoidedWinterKg: number;
+  dailyCounts: number[]; // last 7 days
+  unlockedIds: string[];
+  usedSmogLens: boolean;
+  wroteLetter: boolean;
+  sharedAlert: boolean;
+  usedSimulator: boolean;
 }
